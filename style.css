@@ -1004,7 +1004,7 @@ button {
 }
 
 .widget-tool-btn {
-  font-size: 15px;
+  font-size: 14px;
   line-height: 1;
 }
 
@@ -1022,12 +1022,115 @@ button {
   background: transparent;
   color: var(--note-ink);
   opacity: 0.72;
-  font-size: 12px;
+  font-size: calc(11px * var(--widget-font-scale));
   line-height: 1.45;
 }
 
 .widget-empty-card .widget-hint {
   padding: 14px 16px;
+}
+
+/* 위젯 글씨 작게: 고정 메모 위젯 · 메모 한 장 위젯 · 항상 위에(PiP, #pip-root 도 .widget-single-wrap).
+   전체 보드(그리드·자유 보드)는 이 선택자에 걸리지 않아 그대로다.
+   글자 크기 조절: app.js 가 <html> 에 --widget-font-scale(0.8~1.5)을 넣는다. 1 = 아래 기본값.
+   글씨·체크박스·간격은 비례해 커지고(줄 간격은 배수라 따라 커진다), 머리 줄 버튼은 그대로 둔다. */
+:root {
+  --widget-font-scale: 1;
+}
+:is(.widget-single-wrap, .widget-pinned-list) .note-header {
+  padding: 4px 6px;
+}
+.widget-single-wrap .note-card > .note-header,
+.widget-pinned-list .note-card:first-child > .note-header {
+  padding-top: calc(4px + env(safe-area-inset-top));
+}
+:is(.widget-single-wrap, .widget-pinned-list) .note-tool-btn {
+  width: 28px;
+  height: 28px;
+  font-size: 13px;
+}
+.widget-pinned-list .note-content {
+  padding: 8px 12px 6px;
+  gap: calc(5px * var(--widget-font-scale));
+}
+.widget-single-wrap .note-content {
+  padding: 10px 12px 8px;
+  gap: calc(5px * var(--widget-font-scale));
+}
+:is(.widget-single-wrap, .widget-pinned-list) .note-title {
+  font-size: calc(13.5px * var(--widget-font-scale));
+  line-height: 1.3;
+}
+:is(.widget-single-wrap, .widget-pinned-list) .note-body {
+  font-size: calc(12.5px * var(--widget-font-scale));
+  line-height: 1.5;
+}
+:is(.widget-single-wrap, .widget-pinned-list) .note-checklist {
+  gap: calc(4px * var(--widget-font-scale));
+  padding-top: calc(5px * var(--widget-font-scale));
+}
+:is(.widget-single-wrap, .widget-pinned-list) .check-row {
+  gap: calc(6px * var(--widget-font-scale));
+}
+:is(.widget-single-wrap, .widget-pinned-list) .check-row input[type="checkbox"] {
+  width: calc(14px * var(--widget-font-scale));
+  height: calc(14px * var(--widget-font-scale));
+}
+:is(.widget-single-wrap, .widget-pinned-list) .check-text {
+  font-size: calc(12px * var(--widget-font-scale));
+  line-height: 1.35;
+}
+:is(.widget-single-wrap, .widget-pinned-list) .add-check-btn {
+  font-size: calc(11px * var(--widget-font-scale));
+  padding: 2px;
+}
+:is(.widget-single-wrap, .widget-pinned-list) .note-footer {
+  font-size: calc(10px * var(--widget-font-scale));
+  padding: 3px 20px 6px 12px;
+}
+
+/* 고정 메모 위젯 머리 줄의 "가" 버튼과 글자 크기 팝오버(가− · 100% · 가+) */
+.widget-font-wrap {
+  position: relative;
+  display: flex;
+}
+.widget-font-popover {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 999px;
+  background: var(--surface-solid);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-note);
+  color: var(--text);
+  white-space: nowrap;
+}
+.widget-font-popover.hidden {
+  display: none;
+}
+.widget-tools .widget-font-popover .widget-font-step {
+  width: auto;
+  min-width: 34px;
+  height: 30px;
+  padding: 0 6px;
+  color: var(--text);
+  font-size: 13px;
+}
+.widget-tools .widget-font-popover .widget-font-step:disabled {
+  opacity: 0.3;
+  background: transparent;
+  cursor: default;
+}
+.widget-font-value {
+  min-width: 42px;
+  text-align: center;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
 /* 아주 좁은 창(폭 280px 안팎): 머리 줄 버튼을 조금 촘촘하게 해 한 줄에 맞춘다 */
@@ -1441,6 +1544,13 @@ button {
     width: 34px;
     height: 34px;
     font-size: 15px;
+  }
+
+  /* 위젯은 휴대폰(iPhone 포함)에서도 사용자가 고른 글자 크기를 그대로 쓴다(위 16px 규칙보다
+     위젯 선택자가 우선한다). iOS 의 입력칸 확대가 싫으면 "가" 로 크기를 키우면 된다(README). */
+  :is(.widget-single-wrap, .widget-pinned-list) .note-tool-btn {
+    width: 30px;
+    height: 30px;
   }
 
   .modal-backdrop {

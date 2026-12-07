@@ -249,7 +249,8 @@
       syncKey: "",
       relayUrl: DEFAULT_RELAY,
       viewMode: "grid",
-      theme: "auto"
+      theme: "auto",
+      widgetFontScale: 100 // 위젯 글자 크기(%), 이 기기에만 저장(동기화하지 않음)
     };
     try {
       const raw = localStorage.getItem(SETTINGS_KEY);
@@ -357,6 +358,7 @@
         } else if (msg.type === "settings-updated") {
           settings = loadSettings();
           applyTheme();
+          applyWidgetFontScale();
           refreshSyncConnection();
         }
       };
@@ -368,6 +370,7 @@
       } else if (ev.key === SETTINGS_KEY) {
         settings = loadSettings();
         applyTheme();
+        applyWidgetFontScale();
         refreshSyncConnection();
       }
     });
@@ -423,6 +426,56 @@
     saveSettings();
     applyTheme();
     broadcastSettingsChange();
+  }
+
+  // ===== Widget Font Size =====
+  // 위젯(고정 메모·메모 한 장·항상 위에) 글자 크기. 100% = 기본(작은) 위젯 글씨.
+  // 값은 settings(이 기기 localStorage)에만 두고, 같은 기기의 다른 탭·창에는 settings-updated 로 알린다.
+  const WIDGET_FONT_STEPS = [80, 90, 100, 110, 120, 135, 150];
+  let widgetFontPopoverEl = null;
+  let widgetFontValueEl = null;
+  let widgetFontBtnEl = null;
+  let widgetFontMinusEl = null;
+  let widgetFontPlusEl = null;
+
+  function getWidgetFontScale() {
+    const v = Number(settings.widgetFontScale);
+    return WIDGET_FONT_STEPS.includes(v) ? v : 100;
+  }
+
+  function applyWidgetFontScale() {
+    const pct = getWidgetFontScale();
+    const value = String(pct / 100);
+    document.documentElement.style.setProperty("--widget-font-scale", value);
+    if (ui.activePip && ui.activePip.win && !ui.activePip.win.closed) {
+      ui.activePip.win.document.documentElement.style.setProperty("--widget-font-scale", value);
+    }
+    if (widgetFontValueEl) widgetFontValueEl.textContent = `${pct}%`;
+    if (widgetFontMinusEl) widgetFontMinusEl.disabled = pct <= WIDGET_FONT_STEPS[0];
+    if (widgetFontPlusEl) widgetFontPlusEl.disabled = pct >= WIDGET_FONT_STEPS[WIDGET_FONT_STEPS.length - 1];
+  }
+
+  function changeWidgetFontScale(dir) {
+    const idx = WIDGET_FONT_STEPS.indexOf(getWidgetFontScale());
+    const next = WIDGET_FONT_STEPS[Math.min(WIDGET_FONT_STEPS.length - 1, Math.max(0, idx + dir))];
+    if (next === getWidgetFontScale()) return;
+    settings.widgetFontScale = next;
+    saveSettings();
+    applyWidgetFontScale();
+    broadcastSettingsChange();
+  }
+
+  function setWidgetFontPopoverOpen(open) {
+    if (!widgetFontPopoverEl) return;
+    widgetFontPopoverEl.classList.toggle("hidden", !open);
+    if (widgetFontBtnEl) {
+      widgetFontBtnEl.setAttribute("aria-expanded", String(open));
+      widgetFontBtnEl.classList.toggle("active", open);
+    }
+  }
+
+  function isWidgetFontPopoverOpen() {
+    return Boolean(widgetFontPopoverEl && !widgetFontPopoverEl.classList.contains("hidden"));
   }
 
   // ===== Note Operations =====
@@ -1937,7 +1990,43 @@
     return btn;
   }
 
-  // 첫 포스트잇 머리 줄 오른쪽에 붙는 작은 도구 묶음: 동기화 점 · ＋ · ⧉ · ▦
+  // "가" 버튼 + 글자 크기 팝오버(가− · 100% · 가+). 팝오버 밖을 누르거나 Esc 로 닫힌다.
+  function buildWidgetFontControl() {
+    const wrap = document.createElement("div");
+    wrap.className = "widget-font-wrap";
+
+    const btn = makeWidgetToolButton("가", "글자 크기", () => {
+      setWidgetFontPopoverOpen(!isWidgetFontPopoverOpen());
+    });
+    btn.setAttribute("aria-haspopup", "true");
+    btn.setAttribute("aria-expanded", "false");
+
+    const pop = document.createElement("div");
+    pop.className = "widget-font-popover hidden";
+    pop.setAttribute("role", "group");
+    pop.setAttribute("aria-label", "글자 크기");
+
+    const minus = makeWidgetToolButton("가−", "글자 작게", () => changeWidgetFontScale(-1));
+    const plus = makeWidgetToolButton("가+", "글자 크게", () => changeWidgetFontScale(1));
+    minus.classList.add("widget-font-step");
+    plus.classList.add("widget-font-step");
+    const value = document.createElement("span");
+    value.className = "widget-font-value";
+    value.setAttribute("aria-live", "polite");
+
+    pop.append(minus, value, plus);
+    wrap.append(btn, pop);
+
+    widgetFontPopoverEl = pop;
+    widgetFontValueEl = value;
+    widgetFontBtnEl = btn;
+    widgetFontMinusEl = minus;
+    widgetFontPlusEl = plus;
+    applyWidgetFontScale();
+    return wrap;
+  }
+
+  // 첫 포스트잇 머리 줄 오른쪽에 붙는 작은 도구 묶음: 동기화 점 · ＋ · ⧉ · 가 · ▦
   function getWidgetTools() {
     if (widgetToolsEl) return widgetToolsEl;
     const tools = document.createElement("div");
@@ -1962,6 +2051,8 @@
         openFloatingWidget(first ? first.id : null);
       }));
     }
+
+    tools.append(buildWidgetFontControl());
 
     tools.append(makeWidgetToolButton("▦", "전체 보드로 이동", goToBoard));
 
@@ -2119,6 +2210,7 @@
         pipWin.document.head.appendChild(styleEl);
         pipWin.document.title = note.title ? `${note.title} — 포스트잇` : "포스트잇 위젯";
         pipWin.document.documentElement.dataset.theme = getEffectiveTheme();
+        pipWin.document.documentElement.style.setProperty("--widget-font-scale", String(getWidgetFontScale() / 100));
 
         const wrap = pipWin.document.createElement("div");
         wrap.className = "widget-single-wrap";
@@ -2372,9 +2464,21 @@
       document.querySelectorAll(".color-popover:not(.hidden)").forEach((p) => p.classList.add("hidden"));
     });
 
+    // 위젯 글자 크기 팝오버: 밖을 누르면 닫는다. 카드 버튼들이 전파를 막아도 놓치지 않게 캡처 단계에서 본다.
+    document.addEventListener("click", (e) => {
+      if (!isWidgetFontPopoverOpen()) return;
+      if (e.target && e.target.closest && e.target.closest(".widget-font-wrap")) return;
+      setWidgetFontPopoverOpen(false);
+    }, true);
+
     // Keyboard shortcuts
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
+        if (isWidgetFontPopoverOpen()) {
+          const focusWasInside = widgetFontPopoverEl.contains(document.activeElement);
+          setWidgetFontPopoverOpen(false);
+          if (focusWasInside && widgetFontBtnEl) widgetFontBtnEl.focus();
+        }
         ["sync-modal", "widget-modal", "snapshot-modal"].forEach(closeModal);
       }
     });
@@ -2742,6 +2846,7 @@
     // 전체 보드의 "위젯으로" 버튼은 설치 앱으로 실행 중일 때만 보인다.
     const backToWidgetBtn = document.getElementById("back-to-widget-btn");
     if (backToWidgetBtn) backToWidgetBtn.classList.toggle("hidden", !(ui.installedApp && !ui.widgetMode));    applyTheme();
+    applyWidgetFontScale();
     initLocalBroadcast();
     bindEvents();
     renderAll();
