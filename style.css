@@ -872,6 +872,21 @@ button {
 }
 
 /* ===== Standalone Widget Mode ===== */
+/* 위젯·PiP 창은 바깥 바탕 없이 포스트잇만 보인다. 창 배경색 = (첫) 포스트잇 색.
+   app.js 가 <html data-widget-bg="색"> 을 넣고, 실제 색은 테마별 CSS 변수를 따른다. */
+:root[data-widget-bg] { --widget-bg: var(--yellow-bg); }
+:root[data-widget-bg="pink"] { --widget-bg: var(--pink-bg); }
+:root[data-widget-bg="mint"] { --widget-bg: var(--mint-bg); }
+:root[data-widget-bg="sky"] { --widget-bg: var(--sky-bg); }
+:root[data-widget-bg="lavender"] { --widget-bg: var(--lavender-bg); }
+:root[data-widget-bg="peach"] { --widget-bg: var(--peach-bg); }
+
+:root[data-widget-bg],
+:root[data-widget-bg] body,
+:root[data-widget-bg] .widget-shell {
+  background: var(--widget-bg);
+}
+
 .widget-shell {
   min-height: 100dvh;
   display: flex;
@@ -905,6 +920,15 @@ button {
   display: none;
 }
 
+.widget-single-wrap .note-header,
+.widget-pinned-list .note-header {
+  border-radius: 0;
+}
+
+.widget-single-wrap .note-card > .note-header {
+  padding-top: calc(6px + env(safe-area-inset-top));
+}
+
 .widget-single-wrap .note-content {
   padding: 14px 16px 12px;
 }
@@ -913,95 +937,107 @@ button {
   min-height: 140px;
 }
 
-.widget-pinned-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: calc(8px + env(safe-area-inset-top)) 12px 8px;
-  background: var(--surface);
-  border-bottom: 1px solid var(--border);
-  position: sticky;
-  top: 0;
-  z-index: 20;
-}
-
-.widget-pinned-title {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  font-size: 13px;
-  font-weight: 700;
-}
-
-.widget-pinned-name {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.widget-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-
-.widget-actions .btn {
-  white-space: nowrap;
-}
-
-.widget-hint {
-  margin: 10px 12px 0;
-  padding: 8px 10px;
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  border: 1px dashed var(--border);
-  color: var(--text-muted);
-  font-size: 12px;
-  line-height: 1.45;
-  text-align: center;
-}
-
+/* 고정 메모 위젯: 포스트잇을 창 폭 가득, 사이 간격 없이 위아래로 이어 붙인다 */
 .widget-pinned-list {
+  flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 10px 12px calc(12px + env(safe-area-inset-bottom));
   width: 100%;
-  max-width: 560px;
-  margin: 0 auto;
+  margin: 0;
+  padding: 0;
   box-sizing: border-box;
 }
 
 .widget-pinned-list .note-card {
   min-height: 0;
+  border-radius: 0;
+  box-shadow: none;
+  transform: none;
+}
+
+.widget-pinned-list .note-card::after {
+  display: none;
+}
+
+/* 카드 사이는 얇은 선으로만 구분 */
+.widget-pinned-list .note-card + .note-card {
+  border-top: 1px solid rgba(0, 0, 0, 0.12);
+}
+
+:root[data-theme="dark"] .widget-pinned-list .note-card + .note-card {
+  border-top-color: rgba(255, 255, 255, 0.12);
+}
+
+/* 마지막 포스트잇이 창 아래 끝까지 늘어나 다른 색 바탕이 보이지 않게 */
+.widget-pinned-list .note-card:last-child {
+  flex: 1 0 auto;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+.widget-pinned-list .note-card:first-child > .note-header {
+  padding-top: calc(6px + env(safe-area-inset-top));
 }
 
 .widget-pinned-list .note-body {
   min-height: 56px;
 }
 
-/* 작은 위젯 창(폭 280~420px)·휴대폰: 도구 줄을 한 줄에 맞추고 여백을 줄인다 */
-@media (max-width: 420px) {
-  .widget-pinned-bar {
-    padding-left: 8px;
-    padding-right: 8px;
-    gap: 6px;
+/* 첫 포스트잇 머리 줄 오른쪽의 도구 묶음(동기화 점 · ＋ · ⧉ · ▦) */
+.widget-pinned-list .note-header {
+  flex-wrap: nowrap;
+}
+
+.widget-pinned-list .note-header-left,
+.widget-pinned-list .note-header-right {
+  flex-shrink: 0;
+}
+
+.widget-tools {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  flex-shrink: 0;
+}
+
+.widget-tools .sync-dot {
+  margin: 0 6px 0 4px;
+}
+
+.widget-tool-btn {
+  font-size: 15px;
+  line-height: 1;
+}
+
+.widget-empty-label {
+  padding: 0 6px;
+  font-size: 14px;
+  line-height: 28px;
+  opacity: 0.8;
+}
+
+/* 안내 문구: 바탕 없이 포스트잇 색 위에 작게 */
+.widget-hint {
+  margin: 0;
+  padding: 8px 14px 0;
+  background: transparent;
+  color: var(--note-ink);
+  opacity: 0.72;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.widget-empty-card .widget-hint {
+  padding: 14px 16px;
+}
+
+/* 아주 좁은 창(폭 280px 안팎): 머리 줄 버튼을 조금 촘촘하게 해 한 줄에 맞춘다 */
+@media (max-width: 320px) {
+  .widget-pinned-list .note-header {
+    padding-left: 4px;
+    padding-right: 4px;
   }
-  .widget-pinned-name {
-    display: none;
-  }
-  .widget-actions {
-    gap: 4px;
-  }
-  .widget-actions .btn-sm {
-    padding: 6px 8px;
-  }
-  .widget-pinned-list {
-    padding-left: 8px;
-    padding-right: 8px;
+  .widget-pinned-list .note-tool-btn {
+    width: 26px;
   }
 }
 

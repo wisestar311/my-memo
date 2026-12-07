@@ -1231,6 +1231,8 @@
   function getEditingCard(doc, requireWindowFocus = true) {
     const active = doc.activeElement;
     if (!active || !active.closest) return null;
+    // 위젯 도구 버튼(＋·⧉·▦)에 포커스가 있는 것은 "입력 중"이 아니다(첫 카드를 붙잡아 두지 않게).
+    if (active.closest(".widget-tools")) return null;
     if (requireWindowFocus && typeof doc.hasFocus === "function" && !doc.hasFocus()) return null;
     return active.closest(".note-card");
   }
@@ -1566,7 +1568,7 @@
 
       const openMain = ownerDoc.createElement("button");
       openMain.type = "button";
-      openMain.className = "note-tool-btn";
+      openMain.className = "note-tool-btn widget-open-main";
       openMain.title = "전체 보드 열기";
       openMain.textContent = "↗";
       openMain.addEventListener("click", () => {
@@ -1885,13 +1887,31 @@
     return getActiveNotes().some((n) => n.pinned);
   }
 
-  function updateWidgetHint(container) {
-    const hint = container.querySelector(".widget-hint");
-    if (!hint) return;
+  // 안내 문구·도구 묶음은 한 번 만들어 두고, 렌더할 때마다 지금의 첫 카드로 옮겨 붙인다.
+  // (원격 변경으로 첫 카드가 바뀌거나 입력 중인 카드만 남아도 사라지거나 두 번 생기지 않게)
+  let widgetHintEl = null;
+  let widgetToolsEl = null;
+
+  function getWidgetHint() {
+    if (!widgetHintEl) {
+      widgetHintEl = document.createElement("p");
+      widgetHintEl.className = "widget-hint";
+    }
+    return widgetHintEl;
+  }
+
+  function updateWidgetHint() {
+    const hint = getWidgetHint();
     hint.classList.toggle("hidden", hasPinnedNotes());
     hint.textContent = getActiveNotes().length === 0
-      ? "📌을 누른 메모가 여기에 떠요. '+ 새 메모'로 첫 메모를 만들어 보세요."
+      ? "📌을 누른 메모가 여기에 떠요. ＋ 버튼으로 첫 메모를 만들어 보세요."
       : "📌을 누른 메모가 여기에 떠요. 지금은 최근에 고친 메모 3개를 보여 줘요.";
+  }
+
+  // 창 배경색을 포스트잇 색과 맞춘다(회색 바탕이 보이지 않게). 실제 색은 CSS 변수라 테마를 따라간다.
+  function applyWidgetBackground(doc, color) {
+    if (!doc || !doc.documentElement) return;
+    doc.documentElement.dataset.widgetBg = COLORS.includes(color) ? color : "yellow";
   }
 
   function goToBoard() {
@@ -1903,58 +1923,93 @@
     window.location.href = WIDGET_URL;
   }
 
-  function buildWidgetToolbar() {
-    const bar = document.createElement("div");
-    bar.className = "widget-pinned-bar";
+  function makeWidgetToolButton(icon, label, onClick) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "note-tool-btn widget-tool-btn";
+    btn.textContent = icon;
+    btn.title = label;
+    btn.setAttribute("aria-label", label);
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      onClick();
+    });
+    return btn;
+  }
 
-    const title = document.createElement("div");
-    title.className = "widget-pinned-title";
+  // 첫 포스트잇 머리 줄 오른쪽에 붙는 작은 도구 묶음: 동기화 점 · ＋ · ⧉ · ▦
+  function getWidgetTools() {
+    if (widgetToolsEl) return widgetToolsEl;
+    const tools = document.createElement("div");
+    tools.className = "widget-tools";
+
     const dot = document.createElement("span");
     dot.id = "widget-sync-dot";
     dot.className = "sync-dot";
     dot.dataset.state = ui.syncStatus;
-    const text = document.createElement("span");
-    text.className = "widget-pinned-name";
-    text.textContent = "📌 포스트잇";
-    title.append(dot, text);
+    dot.title = "동기화 상태";
+    dot.setAttribute("role", "img");
+    dot.setAttribute("aria-label", "동기화 상태");
+    tools.append(dot);
 
-    const actions = document.createElement("div");
-    actions.className = "widget-actions";
-
-    const addBtn = document.createElement("button");
-    addBtn.type = "button";
-    addBtn.className = "btn btn-primary btn-sm";
-    addBtn.title = "고정된 새 메모 만들기";
-    addBtn.textContent = "+ 새 메모";
-    addBtn.addEventListener("click", () => {
+    tools.append(makeWidgetToolButton("＋", "고정된 새 메모 만들기", () => {
       createNote({ pinned: true });
-    });
-    actions.append(addBtn);
+    }));
 
     if ("documentPictureInPicture" in window) {
-      const pipBtn = document.createElement("button");
-      pipBtn.type = "button";
-      pipBtn.className = "btn btn-soft btn-sm";
-      pipBtn.title = "다른 창 위에 항상 떠 있는 포스트잇으로 띄우기";
-      pipBtn.textContent = "⧉ 항상 위에";
-      pipBtn.setAttribute("aria-label", "항상 위에 띄우기");
-      pipBtn.addEventListener("click", () => {
+      tools.append(makeWidgetToolButton("⧉", "항상 위에 띄우기 (다른 창 위에 떠 있는 포스트잇)", () => {
         const first = getPinnedWidgetNotes()[0];
         openFloatingWidget(first ? first.id : null);
-      });
-      actions.append(pipBtn);
+      }));
     }
 
-    const fullBtn = document.createElement("button");
-    fullBtn.type = "button";
-    fullBtn.className = "btn btn-soft btn-sm";
-    fullBtn.title = "전체 보드로 이동";
-    fullBtn.textContent = "전체 보드";
-    fullBtn.addEventListener("click", goToBoard);
-    actions.append(fullBtn);
+    tools.append(makeWidgetToolButton("▦", "전체 보드로 이동", goToBoard));
 
-    bar.append(title, actions);
-    return bar;
+    widgetToolsEl = tools;
+    return tools;
+  }
+
+  // 메모가 하나도 없을 때 보여 줄 빈 포스트잇(머리 줄에 도구, 안에 안내 문구)
+  function buildEmptyWidgetCard() {
+    const card = document.createElement("article");
+    card.className = "note-card widget-empty-card";
+    card.dataset.color = "yellow";
+    const header = document.createElement("div");
+    header.className = "note-header";
+    const left = document.createElement("div");
+    left.className = "note-header-left";
+    const label = document.createElement("span");
+    label.className = "widget-empty-label";
+    label.textContent = "📌";
+    left.append(label);
+    const right = document.createElement("div");
+    right.className = "note-header-right";
+    header.append(left, right);
+    card.append(header);
+    return card;
+  }
+
+  // 지금의 첫 카드 머리 줄 오른쪽에 도구 묶음을, 머리 줄 바로 아래에 안내 문구를 옮겨 붙인다.
+  function placeWidgetTools(list) {
+    if (!list) return;
+    const emptyCard = list.querySelector(":scope > .widget-empty-card");
+    let first = list.querySelector(":scope > .note-card:not(.widget-empty-card)");
+    if (first && emptyCard) emptyCard.remove();
+    if (!first) first = emptyCard || list.appendChild(buildEmptyWidgetCard());
+
+    const header = first.querySelector(".note-header");
+    const right = header && header.querySelector(".note-header-right");
+    const tools = getWidgetTools();
+    if (right && tools.parentElement !== right) right.appendChild(tools);
+    const hint = getWidgetHint();
+    if (header && header.nextElementSibling !== hint) header.after(hint);
+    updateWidgetHint();
+
+    // 첫 카드에는 ▦ 가 있으니 카드의 ↗ 는 숨긴다(폭이 좁아도 머리 줄이 한 줄에 들어가게)
+    list.querySelectorAll(".widget-open-main").forEach((btn) => {
+      btn.classList.toggle("hidden", btn.closest(".note-card") === first);
+    });
+    applyWidgetBackground(document, first.dataset.color);
   }
 
   function renderWidgetMode({ preserveActiveFocus = false, changedNoteIds = null } = {}) {
@@ -1972,11 +2027,15 @@
     if (keepCard) {
       const keptNote = state.notes[keepCard.dataset.id];
       if (keptNote) syncCardFields(keepCard, keptNote, document.activeElement);
-      if (mode !== "pinned") return; // 단일 위젯은 그 카드 하나뿐
+      if (mode !== "pinned") {
+        // 단일 위젯은 그 카드 하나뿐
+        applyWidgetBackground(document, keepCard.dataset.color);
+        return;
+      }
       const list = container.querySelector(".widget-pinned-list");
       if (list && keepCard.parentElement === list) {
         reconcileCards(list, getPinnedWidgetNotes(), (n) => createNoteCard(n, { isWidget: true, ownerDoc: document }), keepCard);
-        updateWidgetHint(container);
+        placeWidgetTools(list);
         return;
       }
     }
@@ -1984,19 +2043,13 @@
 
     if (mode === "pinned") {
       document.title = "📌 포스트잇 위젯";
-      container.appendChild(buildWidgetToolbar());
-
-      const hint = document.createElement("p");
-      hint.className = "widget-hint";
-      container.appendChild(hint);
-      updateWidgetHint(container);
-
       const list = document.createElement("div");
       list.className = "widget-pinned-list";
       for (const n of getPinnedWidgetNotes()) {
         list.appendChild(createNoteCard(n, { isWidget: true, ownerDoc: document }));
       }
       container.appendChild(list);
+      placeWidgetTools(list);
       return;
     }
 
@@ -2008,7 +2061,9 @@
     if (note && !note.deleted) {
       document.title = note.title ? `${note.title} — 포스트잇` : "포스트잇 위젯";
       wrap.appendChild(createNoteCard(note, { isWidget: true, showSyncDot: true, ownerDoc: document }));
+      applyWidgetBackground(document, note.color);
     } else {
+      applyWidgetBackground(document, "yellow");
       const fallback = document.createElement("div");
       fallback.className = "empty-state";
       fallback.innerHTML = `<p class="empty-message">해당 포스트잇을 찾을 수 없거나 동기화를 기다리는 중입니다.</p>`;
@@ -2133,6 +2188,7 @@
     }
     root.innerHTML = "";
     root.appendChild(createNoteCard(note, { isPip: true, ownerDoc: ui.activePip.win.document }));
+    applyWidgetBackground(ui.activePip.win.document, note.color);
   }
 
   function syncPipContent({ force = false } = {}) {
@@ -2143,7 +2199,10 @@
 
     // 입력 중이면 창을 닫거나 다시 그리지 않고(입력 중인 글 보호), 포커스가 빠질 때 반영한다.
     if (editingCard) {
-      if (note) syncCardFields(editingCard, note, pipDoc.activeElement);
+      if (note) {
+        syncCardFields(editingCard, note, pipDoc.activeElement);
+        applyWidgetBackground(pipDoc, note.color);
+      }
       ui.activePip.stale = true;
       return;
     }
