@@ -250,7 +250,11 @@
       relayUrl: DEFAULT_RELAY,
       viewMode: "grid",
       theme: "auto",
-      widgetFontScale: 100 // 위젯 글자 크기(%), 이 기기에만 저장(동기화하지 않음)
+      widgetFontScale: 100, // 위젯 글자 크기(%), 이 기기에만 저장(동기화하지 않음)
+      // 위젯 창 크기(이 기기에만 저장). W/H 는 사용자가 창 가장자리를 끌어 바꾼 크기(0 = 없음, 프리셋 사용)
+      widgetWindowSize: "medium",
+      widgetWindowW: 0,
+      widgetWindowH: 0
     };
     try {
       const raw = localStorage.getItem(SETTINGS_KEY);
@@ -359,6 +363,7 @@
           settings = loadSettings();
           applyTheme();
           applyWidgetFontScale();
+          updateWidgetWindowSizeUI();
           refreshSyncConnection();
         }
       };
@@ -371,6 +376,7 @@
         settings = loadSettings();
         applyTheme();
         applyWidgetFontScale();
+        updateWidgetWindowSizeUI();
         refreshSyncConnection();
       }
     });
@@ -476,6 +482,170 @@
 
   function isWidgetFontPopoverOpen() {
     return Boolean(widgetFontPopoverEl && !widgetFontPopoverEl.classList.contains("hidden"));
+  }
+
+  // ===== Widget Window Size =====
+  // 브라우저가 허용하는 경우(설치 앱 창, 스크립트로 연 팝업 창, PiP)에만 창 크기를 바꿀 수 있다.
+  // 고른 크기·직접 끌어 바꾼 크기는 settings(이 기기 localStorage)에만 둔다.
+  const WIDGET_WINDOW_SIZES = {
+    small: { w: 280, h: 400, label: "작게" },
+    medium: { w: 340, h: 520, label: "보통" },
+    large: { w: 420, h: 640, label: "크게" }
+  };
+  const WIDGET_POPUP_NAME = "mymemo_pinned_widget";
+  const WINDOW_RESIZE_FAIL_MSG = "이 창은 크기를 바꿀 수 없어요. 창 가장자리를 끌어서 조절해 주세요.";
+  let widgetSizeButtons = [];
+  // 스크립트로 resizeTo 를 부른 직후의 resize 이벤트는 "사용자가 끌어 바꾼 크기"로 저장하지 않는다.
+  let programmaticResizeUntil = 0;
+  let windowResizeSaveTimer = null;
+
+  function getWidgetWindowSizeKey() {
+    return Object.prototype.hasOwnProperty.call(WIDGET_WINDOW_SIZES, settings.widgetWindowSize)
+      ? settings.widgetWindowSize
+      : "medium";
+  }
+
+  function clampWindowDim(v, min, max) {
+    const n = Math.round(Number(v));
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    return Math.min(max, Math.max(min, n));
+  }
+
+  // 저장한 위젯 창 크기: 직접 끌어 바꾼 크기가 있으면 그것, 없으면 고른 프리셋.
+  function getSavedWidgetWindowSize() {
+    const w = clampWindowDim(settings.widgetWindowW, 220, 3000);
+    const h = clampWindowDim(settings.widgetWindowH, 240, 3000);
+    if (w && h) return { w, h };
+    const preset = WIDGET_WINDOW_SIZES[getWidgetWindowSizeKey()];
+    return { w: preset.w, h: preset.h };
+  }
+
+  function isScriptOpenedWidgetWindow() {
+    try {
+      return Boolean(window.opener) || window.name === WIDGET_POPUP_NAME;
+    } catch {
+      return window.name === WIDGET_POPUP_NAME;
+    }
+  }
+
+  // 휴대폰·태블릿처럼 마우스 없이 터치만 되는 기기(홈 화면 앱은 늘 전체 화면이라 창 크기 개념이 없다)
+  function isTouchOnlyDevice() {
+    try {
+      if (!window.matchMedia) return false;
+      return window.matchMedia("(pointer: coarse)").matches && !window.matchMedia("(any-pointer: fine)").matches;
+    } catch {
+      return false;
+    }
+  }
+
+  // "row" = 창 크기 버튼 줄, "hint" = 끌어서 바꾸라는 안내, "none" = 숨김(휴대폰 등)
+  function getWindowSizeUiMode() {
+    if (isTouchOnlyDevice()) return "none";
+    if (ui.installedApp || isScriptOpenedWidgetWindow()) return "row";
+    return "hint";
+  }
+
+  function canRememberWindowResize() {
+    // 전체 보드(?app=board)에서 바뀐 크기는 저장하지 않는다(보드는 큰 창이 필요하므로)
+    return Boolean(ui.widgetMode) && (ui.installedApp || isScriptOpenedWidgetWindow()) && !isTouchOnlyDevice();
+  }
+
+  function tryResizeWindow(win, w, h) {
+    try {
+      programmaticResizeUntil = Date.now() + 1500;
+      win.resizeTo(w, h);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // resizeTo 를 시도하고, 잠시 뒤 outerWidth/outerHeight 로 실제로 바뀌었는지 확인한다.
+  function resizeWindowAndVerify(win, w, h, { toastOnFail = false } = {}) {
+    let beforeW = 0;
+    let beforeH = 0;
+    try {
+      beforeW = win.outerWidth;
+      beforeH = win.outerHeight;
+    } catch {
+      // Ignore
+    }
+    const alreadyThere = Math.abs(beforeW - w) <= 2 && Math.abs(beforeH - h) <= 2;
+    if (alreadyThere) return Promise.resolve(true);
+    const called = tryResizeWindow(win, w, h);
+    return new Promise((resolve) => {
+      setTimeout(() => {
+        let ok = false;
+        try {
+          const changed = Math.abs(win.outerWidth - beforeW) > 2 || Math.abs(win.outerHeight - beforeH) > 2;
+          ok = called && changed;
+        } catch {
+          ok = false;
+        }
+        if (!ok && toastOnFail) showToast(WINDOW_RESIZE_FAIL_MSG);
+        resolve(ok);
+      }, 350);
+    });
+  }
+
+  function chooseWidgetWindowSize(key) {
+    const preset = WIDGET_WINDOW_SIZES[key];
+    if (!preset) return;
+    settings.widgetWindowSize = key;
+    settings.widgetWindowW = 0;
+    settings.widgetWindowH = 0;
+    saveSettings();
+    broadcastSettingsChange();
+    updateWidgetWindowSizeUI();
+
+    // 열려 있는 "항상 위에"(PiP) 창도 사용자 동작 안에서 맞춰 본다(안 되면 조용히 넘어감)
+    if (ui.activePip && ui.activePip.win && !ui.activePip.win.closed) {
+      tryResizeWindow(ui.activePip.win, preset.w, preset.h);
+    }
+    resizeWindowAndVerify(window, preset.w, preset.h, { toastOnFail: true });
+  }
+
+  function updateWidgetWindowSizeUI() {
+    const custom = clampWindowDim(settings.widgetWindowW, 220, 3000) && clampWindowDim(settings.widgetWindowH, 240, 3000);
+    const key = getWidgetWindowSizeKey();
+    for (const btn of widgetSizeButtons) {
+      const on = !custom && btn.dataset.size === key;
+      btn.classList.toggle("active", on);
+      btn.setAttribute("aria-pressed", String(on));
+    }
+  }
+
+  // 설치 앱·위젯 팝업 창에서 사용자가 창 가장자리를 끌어 바꾼 크기를 기억한다(디바운스).
+  function initWindowResizeMemory() {
+    if (!canRememberWindowResize()) return;
+    // 창이 막 열리며 생기는 resize 는 사용자가 끈 것이 아니므로 잠깐 무시
+    programmaticResizeUntil = Math.max(programmaticResizeUntil, Date.now() + 1500);
+    window.addEventListener("resize", () => {
+      clearTimeout(windowResizeSaveTimer);
+      windowResizeSaveTimer = setTimeout(() => {
+        if (Date.now() < programmaticResizeUntil) return;
+        const w = window.outerWidth;
+        const h = window.outerHeight;
+        if (!w || !h) return;
+        // 최대화·전체 화면은 위젯 크기로 기억하지 않는다
+        if (window.screen && w >= window.screen.availWidth - 8 && h >= window.screen.availHeight - 8) return;
+        const preset = WIDGET_WINDOW_SIZES[getWidgetWindowSizeKey()];
+        if (Math.abs(w - preset.w) <= 2 && Math.abs(h - preset.h) <= 2) return;
+        if (w === settings.widgetWindowW && h === settings.widgetWindowH) return;
+        settings.widgetWindowW = w;
+        settings.widgetWindowH = h;
+        saveSettings();
+        broadcastSettingsChange();
+        updateWidgetWindowSizeUI();
+      }, 600);
+    });
+  }
+
+  // 설치 앱을 위젯 화면으로 열었을 때 저장한 크기로 한 번 맞춰 본다(안 되면 조용히 넘어감).
+  function applySavedWidgetWindowSizeOnLaunch() {
+    if (!ui.widgetMode || !ui.installedApp || isTouchOnlyDevice()) return;
+    const { w, h } = getSavedWidgetWindowSize();
+    resizeWindowAndVerify(window, w, h);
   }
 
   // ===== Note Operations =====
@@ -1973,6 +2143,11 @@
   }
 
   function goToWidget() {
+    // 설치 앱 창이면 저장한 위젯 크기로 맞춰 본다(사용자 동작 안. 안 되면 조용히 넘어가고, 위젯 화면이 뜰 때 한 번 더 시도)
+    if (ui.installedApp && !isTouchOnlyDevice()) {
+      const { w, h } = getSavedWidgetWindowSize();
+      tryResizeWindow(window, w, h);
+    }
     window.location.href = WIDGET_URL;
   }
 
@@ -1990,12 +2165,13 @@
     return btn;
   }
 
-  // "가" 버튼 + 글자 크기 팝오버(가− · 100% · 가+). 팝오버 밖을 누르거나 Esc 로 닫힌다.
+  // "가" 버튼 + 크기 팝오버. 위: 글자 크기(가− · 100% · 가+), 아래: 창 크기(작게 · 보통 · 크게)
+  // 또는 안내 문구. 팝오버 밖을 누르거나 Esc 로 닫힌다.
   function buildWidgetFontControl() {
     const wrap = document.createElement("div");
     wrap.className = "widget-font-wrap";
 
-    const btn = makeWidgetToolButton("가", "글자 크기", () => {
+    const btn = makeWidgetToolButton("가", "크기 (글자·창)", () => {
       setWidgetFontPopoverOpen(!isWidgetFontPopoverOpen());
     });
     btn.setAttribute("aria-haspopup", "true");
@@ -2004,8 +2180,12 @@
     const pop = document.createElement("div");
     pop.className = "widget-font-popover hidden";
     pop.setAttribute("role", "group");
-    pop.setAttribute("aria-label", "글자 크기");
+    pop.setAttribute("aria-label", "크기");
 
+    const fontRow = document.createElement("div");
+    fontRow.className = "widget-size-row";
+    fontRow.setAttribute("role", "group");
+    fontRow.setAttribute("aria-label", "글자 크기");
     const minus = makeWidgetToolButton("가−", "글자 작게", () => changeWidgetFontScale(-1));
     const plus = makeWidgetToolButton("가+", "글자 크게", () => changeWidgetFontScale(1));
     minus.classList.add("widget-font-step");
@@ -2013,9 +2193,41 @@
     const value = document.createElement("span");
     value.className = "widget-font-value";
     value.setAttribute("aria-live", "polite");
+    fontRow.append(minus, value, plus);
+    pop.append(fontRow);
 
-    pop.append(minus, value, plus);
+    const sizeMode = getWindowSizeUiMode();
+    widgetSizeButtons = [];
+    if (sizeMode === "row") {
+      const sizeRow = document.createElement("div");
+      sizeRow.className = "widget-size-row widget-window-row";
+      sizeRow.setAttribute("role", "group");
+      sizeRow.setAttribute("aria-label", "창 크기");
+      const label = document.createElement("span");
+      label.className = "widget-window-label";
+      label.textContent = "창";
+      label.setAttribute("aria-hidden", "true");
+      sizeRow.append(label);
+      for (const [key, preset] of Object.entries(WIDGET_WINDOW_SIZES)) {
+        const b = makeWidgetToolButton(
+          preset.label,
+          `창 크기 ${preset.label} (${preset.w}×${preset.h})`,
+          () => chooseWidgetWindowSize(key)
+        );
+        b.classList.add("widget-font-step", "widget-window-btn");
+        b.dataset.size = key;
+        widgetSizeButtons.push(b);
+        sizeRow.append(b);
+      }
+      pop.append(sizeRow);
+    } else if (sizeMode === "hint") {
+      const hint = document.createElement("p");
+      hint.className = "widget-window-hint";
+      hint.textContent = "창 가장자리를 끌어서 크기를 바꿀 수 있어요";
+      pop.append(hint);
+    }
     wrap.append(btn, pop);
+    updateWidgetWindowSizeUI();
 
     widgetFontPopoverEl = pop;
     widgetFontValueEl = value;
@@ -2189,9 +2401,10 @@
     if ("documentPictureInPicture" in window) {
       try {
         closePipWindow();
+        const pipSize = getSavedWidgetWindowSize();
         const pipWin = await window.documentPictureInPicture.requestWindow({
-          width: 320,
-          height: 340
+          width: pipSize.w,
+          height: pipSize.h
         });
 
         // Copy styles into PiP window so it renders identically and instantaneously
@@ -2732,7 +2945,8 @@
     document.getElementById("open-pinned-widget-btn").addEventListener("click", () => {
       const roomPart = settings.syncKey ? `#room=${encodeURIComponent(settings.syncKey)}` : "";
       const url = `${getBasePageUrl()}?widget=pinned${roomPart}`;
-      window.open(url, "mymemo_pinned_widget", "width=340,height=520,menubar=no,toolbar=no,location=no,status=no,resizable=yes");
+      const { w, h } = getSavedWidgetWindowSize();
+      window.open(url, WIDGET_POPUP_NAME, `width=${w},height=${h},menubar=no,toolbar=no,location=no,status=no,resizable=yes`);
       closeModal("widget-modal");
     });
 
@@ -2845,8 +3059,11 @@
   async function init() {
     // 전체 보드의 "위젯으로" 버튼은 설치 앱으로 실행 중일 때만 보인다.
     const backToWidgetBtn = document.getElementById("back-to-widget-btn");
-    if (backToWidgetBtn) backToWidgetBtn.classList.toggle("hidden", !(ui.installedApp && !ui.widgetMode));    applyTheme();
+    if (backToWidgetBtn) backToWidgetBtn.classList.toggle("hidden", !(ui.installedApp && !ui.widgetMode));
+    applyTheme();
     applyWidgetFontScale();
+    applySavedWidgetWindowSizeOnLaunch();
+    initWindowResizeMemory();
     initLocalBroadcast();
     bindEvents();
     renderAll();
