@@ -930,19 +930,85 @@ button {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
   font-size: 13px;
   font-weight: 700;
+}
+
+.widget-pinned-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.widget-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.widget-actions .btn {
+  white-space: nowrap;
+}
+
+.widget-hint {
+  margin: 10px 12px 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  border: 1px dashed var(--border);
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.45;
+  text-align: center;
 }
 
 .widget-pinned-list {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 12px;
+  gap: 10px;
+  padding: 10px 12px calc(12px + env(safe-area-inset-bottom));
+  width: 100%;
+  max-width: 560px;
+  margin: 0 auto;
+  box-sizing: border-box;
 }
 
 .widget-pinned-list .note-card {
-  min-height: 150px;
+  min-height: 0;
+}
+
+.widget-pinned-list .note-body {
+  min-height: 56px;
+}
+
+/* 작은 위젯 창(폭 280~420px)·휴대폰: 도구 줄을 한 줄에 맞추고 여백을 줄인다 */
+@media (max-width: 420px) {
+  .widget-pinned-bar {
+    padding-left: 8px;
+    padding-right: 8px;
+    gap: 6px;
+  }
+  .widget-pinned-name {
+    display: none;
+  }
+  .widget-actions {
+    gap: 4px;
+  }
+  .widget-actions .btn-sm {
+    padding: 6px 8px;
+  }
+  .widget-pinned-list {
+    padding-left: 8px;
+    padding-right: 8px;
+  }
+}
+
+.widget-honest-note {
+  margin-top: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
 }
 
 /* ===== Modals ===== */

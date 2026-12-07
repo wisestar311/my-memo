@@ -16,23 +16,60 @@
     lavender: "라벤더",
     peach: "피치"
   };
+  // 처음 만드는 안내 메모의 고정 시각(아주 작은 값이라 사용자가 고치면 항상 그쪽이 이긴다)
+  const WELCOME_TS = 1;
+  // 이 폭 이하에서는 자유 보드도 한 줄로 쌓아서 보여 준다(저장된 좌표는 그대로 둔다)
+  const NARROW_QUERY = "(max-width: 640px)";
+  // 스냅샷 한 묶음의 최대 크기(바이트). 받는 쪽 chunk 제한(80개×1400자)보다 넉넉히 작게.
+  const SNAPSHOT_BATCH_BYTES = 48000;
 
   // ===== State =====
   let state = loadState();
   let settings = loadSettings();
   let dirtyNoteIds = loadDirtyIds();
 
+  // 설치 앱(홈 화면·바탕화면 아이콘)으로 실행 중인지. iOS Safari 는 navigator.standalone 만 알려 준다.
+  function isInstalledApp() {
+    try {
+      if (window.matchMedia) {
+        if (window.matchMedia("(display-mode: standalone)").matches) return true;
+        if (window.matchMedia("(display-mode: window-controls-overlay)").matches) return true;
+        if (window.matchMedia("(display-mode: minimal-ui)").matches) return true;
+      }
+    } catch {
+      // Ignore
+    }
+    return window.navigator.standalone === true;
+  }
+
+  // 시작 화면 결정: ?widget=... 이 있으면 그 위젯, ?app=board 면 전체 보드.
+  // 둘 다 없고 설치 앱으로 실행 중이면(iOS 처럼 start_url 을 무시하는 경우 포함) 고정 메모 위젯으로 시작.
+  function resolveLaunchWidgetMode() {
+    const params = new URLSearchParams(window.location.search);
+    const widget = params.get("widget");
+    if (widget) return widget;
+    if (params.get("app") === "board") return null;
+    return isInstalledApp() ? "pinned" : null;
+  }
+
+  const WIDGET_URL = "index.html?widget=pinned";
+  const BOARD_URL = "index.html?app=board";
+
   let ui = {
     search: "",
     colorFilter: "all",
     pinnedOnly: false,
-    widgetMode: new URLSearchParams(window.location.search).get("widget") || null,
+    widgetMode: resolveLaunchWidgetMode(),
+    installedApp: isInstalledApp(),
     syncStatus: "local", // local | syncing | connected | offline | error
     lastSyncAt: 0,
     pendingSnapshotNotes: null,
     deferredInstallPrompt: null,
-    activePip: null // { win, noteId }
+    activePip: null, // { win, noteId, stale }
+    // 편집 중이라 다시 그리지 못하고 남겨 둔 카드의 메모 id. 포커스가 그 카드를 떠나면 전체 렌더.
+    deferredRenderNoteId: null
   };
+  const narrowMedia = window.matchMedia ? window.matchMedia(NARROW_QUERY) : null;
 
   // Sync runtime
   let syncCreds = null; // { normalized, topic, aesKey }
@@ -78,7 +115,8 @@
   }
 
   function formatRelativeTime(ts) {
-    if (!ts) return "";
+    // 고정 시각(WELCOME_TS)을 쓰는 안내 메모는 1970년 날짜 대신 빈칸으로 둔다
+    if (!ts || ts < 1000000000000) return "";
     const diff = Date.now() - ts;
     if (diff < 45 * 1000) return "방금 전";
     if (diff < 60 * 60 * 1000) return `${Math.floor(diff / 60000)}분 전`;
@@ -152,17 +190,18 @@
     const hash = window.location.hash || "";
     const hasIncomingLink = hash.startsWith("#room=") || hash.startsWith("#snap=");
     if (!hasIncomingLink) {
-      const now = Date.now();
-      const welcomeId = randomId("n");
-      const todoId = randomId("n");
+      // 안내 메모는 모든 기기에서 같은 id·같은 시각으로 만들어서, 동기화로 연결하면
+      // 하나로 합쳐지게 한다(사용자가 고친 쪽은 updatedAt 이 더 커서 이긴다).
+      const welcomeId = "welcome-intro";
+      const todoId = "welcome-quick";
       fresh.notes[welcomeId] = {
         id: welcomeId,
         title: "포스트잇 메모에 오신 걸 환영해요!",
         body: "로그인 없이 Mac · Windows · iOS · Android 어디서나 메모를 동기화하고 포스트잇 위젯으로 띄울 수 있어요.",
         items: [
-          { id: randomId("c"), text: "상단 '로컬 저장' 버튼에서 동기화 코드 만들기", done: false },
-          { id: randomId("c"), text: "포스트잇 위 ⧉ 버튼으로 바탕화면 플로팅 위젯 띄우기", done: false },
-          { id: randomId("c"), text: "자유 보드에서 포스트잇 드래그해서 배치해 보기", done: false }
+          { id: "welcome-intro-c1", text: "상단 '로컬 저장' 버튼에서 동기화 코드 만들기", done: false },
+          { id: "welcome-intro-c2", text: "포스트잇 위 ⧉ 버튼으로 바탕화면 플로팅 위젯 띄우기", done: false },
+          { id: "welcome-intro-c3", text: "자유 보드에서 포스트잇 드래그해서 배치해 보기", done: false }
         ],
         color: "yellow",
         pinned: true,
@@ -171,8 +210,8 @@
         w: 300,
         h: 310,
         z: 2,
-        createdAt: now - 1000,
-        updatedAt: now - 1000,
+        createdAt: WELCOME_TS,
+        updatedAt: WELCOME_TS,
         deleted: false
       };
       fresh.notes[todoId] = {
@@ -187,8 +226,8 @@
         w: 270,
         h: 240,
         z: 1,
-        createdAt: now,
-        updatedAt: now,
+        createdAt: WELCOME_TS,
+        updatedAt: WELCOME_TS,
         deleted: false
       };
     }
@@ -264,8 +303,40 @@
     }
   }
 
+  function readStoredNotes() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return parsed && parsed.notes && typeof parsed.notes === "object" ? parsed.notes : null;
+    } catch {
+      return null;
+    }
+  }
+
+  // 같은 기기의 다른 탭·위젯 창이 먼저 저장한 더 새 메모를 메모리로 가져온다.
+  // (통째로 덮어쓰면 다른 탭이 방금 저장한 변경이 사라질 수 있다)
+  function absorbNewerStoredNotes(storedNotes) {
+    const changedIds = [];
+    if (!storedNotes) return changedIds;
+    for (const [id, stored] of Object.entries(storedNotes)) {
+      if (!stored || typeof stored !== "object") continue;
+      const cur = state.notes[id];
+      if (!cur || (stored.updatedAt || 0) > (cur.updatedAt || 0)) {
+        state.notes[id] = stored;
+        changedIds.push(id);
+      }
+    }
+    return changedIds;
+  }
+
   function persistState({ broadcast = true, changedNoteId = null } = {}) {
+    const absorbedIds = absorbNewerStoredNotes(readStoredNotes());
     saveStateRaw(state);
+    if (absorbedIds.length > 0) {
+      renderAll({ preserveActiveFocus: true, changedNoteIds: absorbedIds });
+      syncPipContent();
+    }
     if (broadcast) {
       broadcastLocalChange(changedNoteId);
     }
@@ -282,7 +353,7 @@
         const msg = ev.data;
         if (!msg || msg.from === state.deviceId + "_" + tabSessionId) return;
         if (msg.type === "state-updated") {
-          reloadStateFromStorage(msg.noteId);
+          reloadStateFromStorage();
         } else if (msg.type === "settings-updated") {
           settings = loadSettings();
           applyTheme();
@@ -293,7 +364,7 @@
 
     window.addEventListener("storage", (ev) => {
       if (ev.key === STORAGE_KEY) {
-        reloadStateFromStorage(null);
+        reloadStateFromStorage();
       } else if (ev.key === SETTINGS_KEY) {
         settings = loadSettings();
         applyTheme();
@@ -323,18 +394,11 @@
     }
   }
 
-  function reloadStateFromStorage(changedNoteId) {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return;
-      const incoming = JSON.parse(raw);
-      if (!incoming || !incoming.notes) return;
-      state.notes = incoming.notes;
-      renderAll({ preserveActiveFocus: true, changedNoteId });
-      syncPipContent();
-    } catch {
-      // Ignore
-    }
+  function reloadStateFromStorage() {
+    const changedIds = absorbNewerStoredNotes(readStoredNotes());
+    if (changedIds.length === 0) return;
+    renderAll({ preserveActiveFocus: true, changedNoteIds: changedIds });
+    syncPipContent();
   }
 
   // ===== Theme =====
@@ -376,12 +440,34 @@
     return Object.values(state.notes).filter((n) => n && !n.deleted);
   }
 
+  function isNarrowScreen() {
+    return Boolean(narrowMedia && narrowMedia.matches);
+  }
+
+  // 자유 보드에서 다른 카드와 겹치지 않는 첫 빈자리(위→아래, 왼→오른쪽)를 찾는다.
+  function findFreeBoardSpot(w, h) {
+    const workspace = document.getElementById("workspace");
+    const useWorkspace = workspace && settings.viewMode === "board" && !isNarrowScreen() && workspace.clientWidth > 0;
+    const availW = Math.max(w + 56, useWorkspace ? workspace.clientWidth - 24 : 1200);
+    const gap = 16;
+    const step = 24;
+    const rects = getActiveNotes().map((n) => ({ x: n.x || 28, y: n.y || 28, w: n.w || 276, h: n.h || 244 }));
+    const maxY = rects.reduce((m, r) => Math.max(m, r.y + r.h + gap), 28);
+    const overlaps = (x, y) =>
+      rects.some((r) => x < r.x + r.w + gap && x + w + gap > r.x && y < r.y + r.h + gap && y + h + gap > r.y);
+    for (let y = 28; y <= maxY; y += step) {
+      for (let x = 28; x + w <= availW; x += step) {
+        if (!overlaps(x, y)) return { x, y };
+      }
+    }
+    return { x: 28, y: maxY };
+  }
+
   function createNote(overrides = {}) {
     const activeCount = getActiveNotes().length;
     const now = Date.now();
     const id = randomId("n");
-    const col = activeCount % 4;
-    const row = Math.floor(activeCount / 4);
+    const spot = typeof overrides.x === "number" && typeof overrides.y === "number" ? { x: overrides.x, y: overrides.y } : findFreeBoardSpot(276, 244);
     const note = {
       id,
       title: "",
@@ -389,8 +475,8 @@
       items: [],
       color: COLORS[activeCount % COLORS.length],
       pinned: false,
-      x: 28 + col * 300 + (row % 2) * 18,
-      y: 28 + row * 260,
+      x: spot.x,
+      y: spot.y,
       w: 276,
       h: 244,
       z: getMaxZ() + 1,
@@ -419,12 +505,23 @@
   function updateNote(id, patch, { rerender = false, debounceMs = 800 } = {}) {
     const note = state.notes[id];
     if (!note) return;
-    Object.assign(note, patch, { updatedAt: Date.now() });
+    // 편집하던 중에 다른 기기에서 이 메모가 삭제됐다면, 나중에 한 편집(더 최근)이 이기도록
+    // 삭제를 풀어 준다. 그대로 두면 입력한 글이 삭제된 메모에만 저장돼 화면에서 사라진다.
+    const restored = Boolean(note.deleted);
+    Object.assign(note, patch, { updatedAt: Date.now(), deleted: false });
     persistState({ changedNoteId: id });
     scheduleNotePush(id, debounceMs);
+    if (restored) {
+      showToast("다른 기기에서 삭제된 메모였지만, 방금 편집한 내용을 살려 두었습니다.");
+    }
     if (rerender) {
       renderAll();
     } else {
+      // PiP 창에서 고친 경우 본 창의 같은 카드도 맞춰 둔다(입력 중인 칸은 건드리지 않음)
+      document.querySelectorAll(`.note-card[data-id="${id}"]`).forEach((card) => {
+        syncCardFields(card, note, document.activeElement);
+      });
+      updateNoteCount();
       updateNoteFooterTimestamp(id);
     }
   }
@@ -472,6 +569,11 @@
   }
 
   function arrangeBoardNotes() {
+    // 좁은 화면에서는 자유 보드를 한 줄로만 보여 주므로, 데스크톱 좌표를 바꾸지 않는다.
+    if (isNarrowScreen()) {
+      showToast("자동 정렬은 넓은 화면에서 사용할 수 있습니다.");
+      return;
+    }
     const notes = getFilteredNotes();
     const workspace = document.getElementById("workspace");
     const availW = Math.max(320, (workspace ? workspace.clientWidth : 900) - 40);
@@ -502,6 +604,7 @@
     let changed = false;
     let addedCount = 0;
     let updatedCount = 0;
+    const changedIds = [];
 
     for (const raw of incomingList) {
       if (!raw || typeof raw !== "object" || !raw.id) continue;
@@ -510,17 +613,19 @@
       if (!existing) {
         state.notes[normalized.id] = normalized;
         changed = true;
+        changedIds.push(normalized.id);
         if (!normalized.deleted) addedCount++;
       } else if (normalized.updatedAt > (existing.updatedAt || 0)) {
         state.notes[normalized.id] = normalized;
         changed = true;
+        changedIds.push(normalized.id);
         updatedCount++;
       }
     }
 
     if (changed) {
       persistState({ broadcast: true });
-      renderAll({ preserveActiveFocus: true });
+      renderAll({ preserveActiveFocus: true, changedNoteIds: changedIds });
       syncPipContent();
     }
     return { changed, addedCount, updatedCount };
@@ -877,7 +982,10 @@
       return;
     }
     const note = state.notes[noteId];
-    if (!note) return;
+    if (!note) {
+      clearNoteDirty(noteId);
+      return;
+    }
 
     const sentNote = JSON.parse(JSON.stringify(note));
     const ok = await enqueueRelayEnvelope({
@@ -907,15 +1015,44 @@
     }
     setSyncStatus("syncing");
     const allNotes = JSON.parse(JSON.stringify(Object.values(state.notes)));
-    const ok = await enqueueRelayEnvelope({
-      type: "snapshot",
-      from: state.deviceId,
-      notes: allNotes
-    });
-    if (ok) {
-      for (const note of allNotes) {
-        if (JSON.stringify(state.notes[note.id]) === JSON.stringify(note)) clearNoteDirty(note.id);
+
+    // 받는 쪽은 chunk 80개(약 84KB)를 넘는 메시지를 버리므로, 메모가 많아도 전달되도록
+    // 스냅샷을 여러 묶음으로 나눈다. 삭제 표시(deleted) 메모는 본문 없이 id·시각만 보낸다.
+    const encoder = new TextEncoder();
+    const batches = [];
+    let batch = [];
+    let batchBytes = 0;
+    for (const note of allNotes) {
+      const wire = note.deleted
+        ? { id: note.id, deleted: true, createdAt: note.createdAt, updatedAt: note.updatedAt }
+        : note;
+      const size = encoder.encode(JSON.stringify(wire)).length;
+      if (batch.length > 0 && batchBytes + size > SNAPSHOT_BATCH_BYTES) {
+        batches.push(batch);
+        batch = [];
+        batchBytes = 0;
       }
+      batch.push({ wire, original: note });
+      batchBytes += size;
+    }
+    if (batch.length > 0) batches.push(batch);
+
+    let ok = true;
+    for (const part of batches) {
+      const sent = await enqueueRelayEnvelope({
+        type: "snapshot",
+        from: state.deviceId,
+        notes: part.map((p) => p.wire)
+      });
+      if (!sent) {
+        ok = false;
+        break;
+      }
+      for (const { original } of part) {
+        if (JSON.stringify(state.notes[original.id]) === JSON.stringify(original)) clearNoteDirty(original.id);
+      }
+    }
+    if (ok) {
       ui.lastSyncAt = Date.now();
       setSyncStatus("connected");
     }
@@ -1088,23 +1225,74 @@
   }
 
   // ===== Rendering =====
-  function renderAll({ preserveActiveFocus = false, changedNoteId = null } = {}) {
-    if (ui.widgetMode) {
-      renderWidgetMode();
+  // 사용자가 지금 입력 중인 카드. 없으면 null.
+  // requireWindowFocus: 위젯·PiP 창은 늘 떠 있는 작은 창이라, 그 창에 포커스가 없으면
+  // 입력 중이 아닌 것으로 보고 바로 최신 내용으로 다시 그린다.
+  function getEditingCard(doc, requireWindowFocus = true) {
+    const active = doc.activeElement;
+    if (!active || !active.closest) return null;
+    if (requireWindowFocus && typeof doc.hasFocus === "function" && !doc.hasFocus()) return null;
+    return active.closest(".note-card");
+  }
+
+  // 편집 중인 카드를 남겨 둘 때, 그 카드를 포커스가 떠날 때 다시 그려야 하는지 기록한다.
+  function updateDeferredRender(keepCard, changedNoteIds, forceDefer = false) {
+    if (!keepCard) {
+      ui.deferredRenderNoteId = null;
       return;
     }
+    const id = keepCard.dataset.id;
+    const touched = changedNoteIds === null || changedNoteIds.includes(id);
+    ui.deferredRenderNoteId = forceDefer || touched || ui.deferredRenderNoteId === id ? id : null;
+  }
 
-    // If a remote update arrived while the user is typing in a specific note,
-    // avoid tearing down the DOM if the active element is inside an input of the same note.
-    if (preserveActiveFocus) {
-      const active = document.activeElement;
-      if (active && active.closest && active.closest(".note-card")) {
-        const activeCardId = active.closest(".note-card").dataset.id;
-        if (!changedNoteId || activeCardId === changedNoteId) {
-          syncNonFocusedNoteFields();
-          return;
-        }
+  // container 의 카드를 notes 순서대로 다시 만든다. keepCard(입력 중인 카드)는 DOM 에서 떼지 않고
+  // 그 자리에 두어 커서·입력 중인 글·IME 조합이 유지되게 한다(떼었다 붙이면 포커스가 빠진다).
+  function reconcileCards(container, notes, buildCard, keepCard) {
+    const keepId = keepCard ? keepCard.dataset.id : null;
+    Array.from(container.children).forEach((child) => {
+      if (child !== keepCard) child.remove();
+    });
+    let beforeKeep = Boolean(keepCard);
+    for (const note of notes) {
+      if (note.id === keepId) {
+        beforeKeep = false;
+        continue;
       }
+      const card = buildCard(note);
+      if (beforeKeep) {
+        container.insertBefore(card, keepCard);
+      } else {
+        container.appendChild(card);
+      }
+    }
+  }
+
+  function positionBoardCard(card, note) {
+    card.style.left = `${note.x || 28}px`;
+    card.style.top = `${note.y || 28}px`;
+    card.style.width = `${note.w || 276}px`;
+    card.style.height = `${note.h || 244}px`;
+    card.style.zIndex = String(note.z || 1);
+  }
+
+  function clearBoardPosition(card) {
+    card.style.left = "";
+    card.style.top = "";
+    card.style.width = "";
+    card.style.height = "";
+    card.style.zIndex = "";
+  }
+
+  function updateNoteCount() {
+    const noteCount = document.getElementById("note-count");
+    if (noteCount && !ui.widgetMode) noteCount.textContent = `${getFilteredNotes().length}개`;
+  }
+
+  function renderAll({ preserveActiveFocus = false, changedNoteIds = null } = {}) {
+    if (ui.widgetMode) {
+      renderWidgetMode({ preserveActiveFocus, changedNoteIds });
+      return;
     }
 
     const workspace = document.getElementById("workspace");
@@ -1114,19 +1302,36 @@
     const noteCount = document.getElementById("note-count");
     const arrangeBtn = document.getElementById("arrange-board-btn");
 
-    const isBoard = settings.viewMode === "board";
+    // 좁은 화면의 자유 보드는 저장 좌표를 건드리지 않고 한 줄로 쌓아서(그리드 배치) 보여 준다.
+    const boardMode = settings.viewMode === "board";
+    const isBoard = boardMode && !isNarrowScreen();
     workspace.classList.toggle("view-board", isBoard);
     workspace.classList.toggle("view-grid", !isBoard);
-    document.getElementById("view-grid-btn").classList.toggle("active", !isBoard);
-    document.getElementById("view-board-btn").classList.toggle("active", isBoard);
+    document.getElementById("view-grid-btn").classList.toggle("active", !boardMode);
+    document.getElementById("view-board-btn").classList.toggle("active", boardMode);
     arrangeBtn.classList.toggle("hidden", !isBoard);
 
     const notes = getFilteredNotes();
+    if (boardMode && !isBoard) {
+      // 보드에서 배치한 순서(위→아래, 왼→오른쪽)대로 쌓는다
+      notes.sort((a, b) => (a.y || 0) - (b.y || 0) || (a.x || 0) - (b.x || 0));
+    }
     noteCount.textContent = `${notes.length}개`;
 
-    container.innerHTML = "";
+    // 입력 중인 카드 하나만 그대로 두고 나머지는 추가·삭제·갱신한다.
+    let keepCard = null;
+    let layoutChanged = false;
+    if (preserveActiveFocus) {
+      const editing = getEditingCard(document, false);
+      if (editing && editing.parentElement === container) {
+        keepCard = editing;
+        layoutChanged = Boolean(editing.querySelector(".note-resize-handle")) !== isBoard;
+      }
+    }
+    updateDeferredRender(keepCard, changedNoteIds, layoutChanged);
 
-    if (notes.length === 0) {
+    if (notes.length === 0 && !keepCard) {
+      container.innerHTML = "";
       emptyState.classList.remove("hidden");
       const hasFilter = ui.search || ui.colorFilter !== "all" || ui.pinnedOnly;
       emptyMsg.textContent = hasFilter ? "조건에 맞는 포스트잇이 없습니다." : "아직 포스트잇이 없습니다.";
@@ -1137,24 +1342,31 @@
 
     emptyState.classList.add("hidden");
 
-    let maxBottom = 600;
-    let maxRight = 800;
+    reconcileCards(
+      container,
+      notes,
+      (note) => {
+        const card = createNoteCard(note, { isBoard, ownerDoc: document });
+        if (isBoard) positionBoardCard(card, note);
+        return card;
+      },
+      keepCard
+    );
 
-    for (const note of notes) {
-      const card = createNoteCard(note, { isBoard, ownerDoc: document });
-      if (isBoard) {
-        card.style.left = `${note.x || 28}px`;
-        card.style.top = `${note.y || 28}px`;
-        card.style.width = `${note.w || 276}px`;
-        card.style.height = `${note.h || 244}px`;
-        card.style.zIndex = String(note.z || 1);
-        maxBottom = Math.max(maxBottom, (note.y || 28) + (note.h || 244) + 120);
-        maxRight = Math.max(maxRight, (note.x || 28) + (note.w || 276) + 80);
-      }
-      container.appendChild(card);
+    const keptNote = keepCard ? state.notes[keepCard.dataset.id] : null;
+    if (keepCard && keptNote) {
+      syncCardFields(keepCard, keptNote, document.activeElement);
+      if (isBoard) positionBoardCard(keepCard, keptNote);
+      else clearBoardPosition(keepCard);
     }
 
     if (isBoard) {
+      let maxBottom = 600;
+      let maxRight = 800;
+      for (const note of keptNote ? notes.concat(keptNote) : notes) {
+        maxBottom = Math.max(maxBottom, (note.y || 28) + (note.h || 244) + 120);
+        maxRight = Math.max(maxRight, (note.x || 28) + (note.w || 276) + 80);
+      }
       container.style.minHeight = `${maxBottom}px`;
       container.style.minWidth = `${maxRight}px`;
     } else {
@@ -1163,24 +1375,35 @@
     }
   }
 
-  function syncNonFocusedNoteFields() {
-    const cards = document.querySelectorAll(".note-card[data-id]");
-    const activeEl = document.activeElement;
-    cards.forEach((card) => {
-      const note = state.notes[card.dataset.id];
-      if (!note || note.deleted) return;
-      card.dataset.color = note.color;
-      const titleEl = card.querySelector(".note-title");
-      const bodyEl = card.querySelector(".note-body");
-      if (titleEl && titleEl !== activeEl && titleEl.value !== note.title) {
-        titleEl.value = note.title;
+  // 남겨 둔(입력 중인) 카드에서 입력 중이 아닌 칸만 최신 값으로 맞춘다.
+  // 체크리스트 항목 추가·삭제처럼 구조가 바뀌는 것은 포커스가 빠질 때 전체 렌더로 반영한다.
+  function syncCardFields(card, note, activeEl) {
+    if (!card || !note) return;
+    card.dataset.color = note.color || "yellow";
+    const titleEl = card.querySelector(".note-title");
+    const bodyEl = card.querySelector(".note-body");
+    if (titleEl && titleEl !== activeEl && titleEl.value !== (note.title || "")) {
+      titleEl.value = note.title || "";
+    }
+    if (bodyEl && bodyEl !== activeEl && bodyEl.value !== (note.body || "")) {
+      bodyEl.value = note.body || "";
+      autoResizeTextarea(bodyEl);
+    }
+    const pinBtn = card.querySelector(".note-pin-btn");
+    if (pinBtn) pinBtn.classList.toggle("active", Boolean(note.pinned));
+    const timeEl = card.querySelector(".note-time");
+    if (timeEl) timeEl.textContent = formatRelativeTime(note.updatedAt);
+  }
+
+  // 포커스가 남겨 둔 카드를 떠나면(다른 카드로 옮긴 경우 포함) 미뤄 둔 렌더를 한 번 실행한다.
+  function flushDeferredRender() {
+    if (ui.deferredRenderNoteId) {
+      const editing = getEditingCard(document, Boolean(ui.widgetMode));
+      if (!editing || editing.dataset.id !== ui.deferredRenderNoteId) {
+        ui.deferredRenderNoteId = null;
+        renderAll({ preserveActiveFocus: true, changedNoteIds: [] });
       }
-      if (bodyEl && bodyEl !== activeEl && bodyEl.value !== note.body) {
-        bodyEl.value = note.body;
-        autoResizeTextarea(bodyEl);
-      }
-      updateNoteFooterTimestamp(note.id);
-    });
+    }
   }
 
   function updateNoteFooterTimestamp(noteId) {
@@ -1222,12 +1445,14 @@
     // Pin toggle
     const pinBtn = ownerDoc.createElement("button");
     pinBtn.type = "button";
-    pinBtn.className = `note-tool-btn${note.pinned ? " active" : ""}`;
+    pinBtn.className = `note-tool-btn note-pin-btn${note.pinned ? " active" : ""}`;
     pinBtn.title = note.pinned ? "고정 해제" : "상단/위젯에 고정";
     pinBtn.textContent = "📌";
     pinBtn.addEventListener("click", (e) => {
       e.stopPropagation();
-      updateNote(note.id, { pinned: !note.pinned }, { rerender: true, debounceMs: 300 });
+      // 원격 변경으로 state 의 메모 객체가 바뀌었을 수 있으니 항상 최신 값을 읽는다
+      const cur = state.notes[note.id];
+      updateNote(note.id, { pinned: !(cur && cur.pinned) }, { rerender: true, debounceMs: 300 });
     });
 
     // Color picker
@@ -1345,7 +1570,7 @@
       openMain.title = "전체 보드 열기";
       openMain.textContent = "↗";
       openMain.addEventListener("click", () => {
-        window.open("index.html", "_blank");
+        window.open(BOARD_URL, "_blank");
       });
       headerRight.append(openMain);
     }
@@ -1391,10 +1616,17 @@
         cb.type = "checkbox";
         cb.checked = Boolean(item.done);
         cb.setAttribute("aria-label", "완료 표시");
+        // 항목은 위치(index)가 아니라 id 로 찾는다. 편집 중 원격에서 항목이 바뀌어도 엉뚱한 항목을 고치지 않게.
+        const findItem = () => {
+          const cur = state.notes[note.id];
+          return cur && Array.isArray(cur.items) ? cur.items.find((it) => it.id === item.id) : null;
+        };
+
         cb.addEventListener("change", () => {
           const cur = state.notes[note.id];
-          if (!cur || !cur.items[index]) return;
-          cur.items[index].done = cb.checked;
+          const target = findItem();
+          if (!cur || !target) return;
+          target.done = cb.checked;
           row.classList.toggle("done", cb.checked);
           const badge = card.querySelector(".note-badge");
           if (badge) {
@@ -1412,8 +1644,9 @@
         textInput.dataset.itemId = item.id;
         textInput.addEventListener("input", () => {
           const cur = state.notes[note.id];
-          if (!cur || !cur.items[index]) return;
-          cur.items[index].text = textInput.value;
+          const target = findItem();
+          if (!cur || !target) return;
+          target.text = textInput.value;
           updateNote(note.id, { items: cur.items }, { rerender: false });
         });
         textInput.addEventListener("keydown", (e) => {
@@ -1498,7 +1731,7 @@
       note.items.push(newItem);
     }
     updateNote(noteId, { items: note.items }, { rerender: true, debounceMs: 400 });
-    syncPipContent();
+    syncPipContent({ force: true });
 
     requestAnimationFrame(() => {
       const targetDoc = ui.activePip && ownerDoc === ui.activePip.win.document ? ui.activePip.win.document : document;
@@ -1512,7 +1745,7 @@
     if (!note || !Array.isArray(note.items)) return;
     note.items.splice(index, 1);
     updateNote(noteId, { items: note.items }, { rerender: true, debounceMs: 400 });
-    syncPipContent();
+    syncPipContent({ force: true });
 
     if (note.items.length > 0) {
       const prevIdx = Math.max(0, index - 1);
@@ -1541,8 +1774,12 @@
       bringToFront();
     });
 
+    // 좁은 화면(한 줄 쌓기)으로 바뀐 뒤에는 드래그·크기 조절로 데스크톱 좌표를 바꾸지 않는다
+    const isFreeLayout = () => Boolean(card.closest(".view-board")) && !isNarrowScreen();
+
     header.addEventListener("pointerdown", (e) => {
       if (e.target.closest("button") || e.target.closest(".color-popover")) return;
+      if (!isFreeLayout()) return;
       e.preventDefault();
       bringToFront();
 
@@ -1587,6 +1824,7 @@
     });
 
     resizeHandle.addEventListener("pointerdown", (e) => {
+      if (!isFreeLayout()) return;
       e.preventDefault();
       e.stopPropagation();
       bringToFront();
@@ -1636,69 +1874,127 @@
   }
 
   // ===== Standalone Widget Mode (?widget=<id> or ?widget=pinned) =====
-  function renderWidgetMode() {
+  // 고정(📌)한 메모가 있으면 그것만, 없으면 최근 수정한 메모 3개(안내 문구와 함께)를 보여 준다.
+  function getPinnedWidgetNotes() {
+    const allActive = getActiveNotes().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    const pinned = allActive.filter((n) => n.pinned);
+    return pinned.length > 0 ? pinned : allActive.slice(0, 3);
+  }
+
+  function hasPinnedNotes() {
+    return getActiveNotes().some((n) => n.pinned);
+  }
+
+  function updateWidgetHint(container) {
+    const hint = container.querySelector(".widget-hint");
+    if (!hint) return;
+    hint.classList.toggle("hidden", hasPinnedNotes());
+    hint.textContent = getActiveNotes().length === 0
+      ? "📌을 누른 메모가 여기에 떠요. '+ 새 메모'로 첫 메모를 만들어 보세요."
+      : "📌을 누른 메모가 여기에 떠요. 지금은 최근에 고친 메모 3개를 보여 줘요.";
+  }
+
+  function goToBoard() {
+    // 같은 창(설치 앱 창 안)에서 이동. 동기화 코드는 localStorage 에 있으니 주소에 붙이지 않는다.
+    window.location.href = BOARD_URL;
+  }
+
+  function goToWidget() {
+    window.location.href = WIDGET_URL;
+  }
+
+  function buildWidgetToolbar() {
+    const bar = document.createElement("div");
+    bar.className = "widget-pinned-bar";
+
+    const title = document.createElement("div");
+    title.className = "widget-pinned-title";
+    const dot = document.createElement("span");
+    dot.id = "widget-sync-dot";
+    dot.className = "sync-dot";
+    dot.dataset.state = ui.syncStatus;
+    const text = document.createElement("span");
+    text.className = "widget-pinned-name";
+    text.textContent = "📌 포스트잇";
+    title.append(dot, text);
+
+    const actions = document.createElement("div");
+    actions.className = "widget-actions";
+
+    const addBtn = document.createElement("button");
+    addBtn.type = "button";
+    addBtn.className = "btn btn-primary btn-sm";
+    addBtn.title = "고정된 새 메모 만들기";
+    addBtn.textContent = "+ 새 메모";
+    addBtn.addEventListener("click", () => {
+      createNote({ pinned: true });
+    });
+    actions.append(addBtn);
+
+    if ("documentPictureInPicture" in window) {
+      const pipBtn = document.createElement("button");
+      pipBtn.type = "button";
+      pipBtn.className = "btn btn-soft btn-sm";
+      pipBtn.title = "다른 창 위에 항상 떠 있는 포스트잇으로 띄우기";
+      pipBtn.textContent = "⧉ 항상 위에";
+      pipBtn.setAttribute("aria-label", "항상 위에 띄우기");
+      pipBtn.addEventListener("click", () => {
+        const first = getPinnedWidgetNotes()[0];
+        openFloatingWidget(first ? first.id : null);
+      });
+      actions.append(pipBtn);
+    }
+
+    const fullBtn = document.createElement("button");
+    fullBtn.type = "button";
+    fullBtn.className = "btn btn-soft btn-sm";
+    fullBtn.title = "전체 보드로 이동";
+    fullBtn.textContent = "전체 보드";
+    fullBtn.addEventListener("click", goToBoard);
+    actions.append(fullBtn);
+
+    bar.append(title, actions);
+    return bar;
+  }
+
+  function renderWidgetMode({ preserveActiveFocus = false, changedNoteIds = null } = {}) {
     document.getElementById("app-shell").classList.add("hidden");
     const widgetShell = document.getElementById("widget-shell");
     const container = document.getElementById("widget-content");
     widgetShell.classList.remove("hidden");
-    container.innerHTML = "";
+
+    // 본 보드와 같은 방식: 입력 중인 카드만 남기고 나머지는 다시 그린다.
+    const editing = preserveActiveFocus ? getEditingCard(document) : null;
+    const keepCard = editing && container.contains(editing) ? editing : null;
+    updateDeferredRender(keepCard, changedNoteIds);
 
     const mode = ui.widgetMode;
+    if (keepCard) {
+      const keptNote = state.notes[keepCard.dataset.id];
+      if (keptNote) syncCardFields(keepCard, keptNote, document.activeElement);
+      if (mode !== "pinned") return; // 단일 위젯은 그 카드 하나뿐
+      const list = container.querySelector(".widget-pinned-list");
+      if (list && keepCard.parentElement === list) {
+        reconcileCards(list, getPinnedWidgetNotes(), (n) => createNoteCard(n, { isWidget: true, ownerDoc: document }), keepCard);
+        updateWidgetHint(container);
+        return;
+      }
+    }
+    container.innerHTML = "";
+
     if (mode === "pinned") {
-      const bar = document.createElement("div");
-      bar.className = "widget-pinned-bar";
+      document.title = "📌 포스트잇 위젯";
+      container.appendChild(buildWidgetToolbar());
 
-      const title = document.createElement("div");
-      title.className = "widget-pinned-title";
-      const dot = document.createElement("span");
-      dot.id = "widget-sync-dot";
-      dot.className = "sync-dot";
-      dot.dataset.state = ui.syncStatus;
-      const text = document.createElement("span");
-      text.textContent = "포스트잇 위젯";
-      title.append(dot, text);
-
-      const actions = document.createElement("div");
-      actions.className = "action-row";
-
-      const addBtn = document.createElement("button");
-      addBtn.type = "button";
-      addBtn.className = "btn btn-primary btn-sm";
-      addBtn.textContent = "+ 새 메모";
-      addBtn.addEventListener("click", () => {
-        createNote({ pinned: true });
-      });
-
-      const fullBtn = document.createElement("button");
-      fullBtn.type = "button";
-      fullBtn.className = "btn btn-soft btn-sm";
-      fullBtn.textContent = "전체";
-      fullBtn.addEventListener("click", () => {
-        window.open("index.html", "_blank");
-      });
-
-      actions.append(addBtn, fullBtn);
-      bar.append(title, actions);
-      container.appendChild(bar);
+      const hint = document.createElement("p");
+      hint.className = "widget-hint";
+      container.appendChild(hint);
+      updateWidgetHint(container);
 
       const list = document.createElement("div");
       list.className = "widget-pinned-list";
-
-      const allActive = getActiveNotes().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-      const pinned = allActive.filter((n) => n.pinned);
-      const displayNotes = pinned.length > 0 ? pinned : allActive.slice(0, 6);
-
-      if (displayNotes.length === 0) {
-        const empty = document.createElement("p");
-        empty.className = "help-text";
-        empty.style.textAlign = "center";
-        empty.style.padding = "24px";
-        empty.textContent = "표시할 포스트잇이 없습니다. '+ 새 메모'를 눌러 작성해 보세요.";
-        list.appendChild(empty);
-      } else {
-        for (const n of displayNotes) {
-          list.appendChild(createNoteCard(n, { isWidget: true, ownerDoc: document }));
-        }
+      for (const n of getPinnedWidgetNotes()) {
+        list.appendChild(createNoteCard(n, { isWidget: true, ownerDoc: document }));
       }
       container.appendChild(list);
       return;
@@ -1720,9 +2016,7 @@
       btn.type = "button";
       btn.className = "btn btn-primary";
       btn.textContent = "전체 포스트잇 보드 열기";
-      btn.addEventListener("click", () => {
-        window.location.href = "index.html";
-      });
+      btn.addEventListener("click", goToBoard);
       fallback.appendChild(btn);
       wrap.appendChild(fallback);
     }
@@ -1783,6 +2077,15 @@
           ui.activePip = null;
         });
 
+        // 입력하는 동안 미뤄 둔 원격 변경을, 포커스가 카드 밖으로 나가면(창 전환 포함) 반영
+        pipWin.document.addEventListener("focusout", () => {
+          setTimeout(() => {
+            if (!ui.activePip || ui.activePip.win !== pipWin || !ui.activePip.stale) return;
+            if (getEditingCard(pipWin.document)) return;
+            syncPipContent();
+          }, 0);
+        });
+
         // Close color popovers when clicking outside in PiP
         pipWin.document.addEventListener("click", () => {
           pipWin.document.querySelectorAll(".color-popover:not(.hidden)").forEach((p) => p.classList.add("hidden"));
@@ -1832,30 +2135,24 @@
     root.appendChild(createNoteCard(note, { isPip: true, ownerDoc: ui.activePip.win.document }));
   }
 
-  function syncPipContent() {
+  function syncPipContent({ force = false } = {}) {
     if (!ui.activePip || !ui.activePip.win || ui.activePip.win.closed) return;
     const pipDoc = ui.activePip.win.document;
     const note = state.notes[ui.activePip.noteId];
+    const editingCard = force ? null : getEditingCard(pipDoc);
+
+    // 입력 중이면 창을 닫거나 다시 그리지 않고(입력 중인 글 보호), 포커스가 빠질 때 반영한다.
+    if (editingCard) {
+      if (note) syncCardFields(editingCard, note, pipDoc.activeElement);
+      ui.activePip.stale = true;
+      return;
+    }
+    ui.activePip.stale = false;
     if (!note || note.deleted) {
       closePipWindow();
       return;
     }
-
-    const active = pipDoc.activeElement;
-    const isTypingInPip = active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA");
-    if (!isTypingInPip) {
-      renderPipBody();
-      return;
-    }
-
-    // Sync only non-focused fields inside PiP
-    const card = pipDoc.querySelector(".note-card");
-    if (!card) return;
-    card.dataset.color = note.color;
-    const titleEl = card.querySelector(".note-title");
-    const bodyEl = card.querySelector(".note-body");
-    if (titleEl && titleEl !== active && titleEl.value !== note.title) titleEl.value = note.title;
-    if (bodyEl && bodyEl !== active && bodyEl.value !== note.body) bodyEl.value = note.body;
+    renderPipBody();
   }
 
   // ===== Modals & Clipboard & Toast =====
@@ -1917,12 +2214,17 @@
     const widgetUrl = `${getBasePageUrl()}?widget=pinned${roomPart}`;
     if (urlInput) urlInput.value = widgetUrl;
 
+    const hasPip = "documentPictureInPicture" in window;
+    const pipBtn = document.getElementById("launch-pip-btn");
+    if (pipBtn) pipBtn.textContent = hasPip ? "⧉ 항상 위에 띄우기" : "⧉ 작은 창으로 띄우기";
+
     if (pipNote) {
-      if ("documentPictureInPicture" in window) {
-        pipNote.textContent = "✨ 현재 브라우저는 '항상 위 플로팅 포스트잇(Document PiP)'을 지원합니다! 다른 앱 위에도 포스트잇이 계속 떠 있습니다.";
-      } else {
-        pipNote.textContent = "현재 브라우저에서는 깔끔한 미니 팝업 창 또는 전용 위젯 주소로 열립니다. (항상 위 고정은 Chrome·Edge 데스크톱에서 지원)";
-      }
+      const parts = [];
+      if (ui.installedApp) parts.push("지금 설치한 앱으로 실행 중이에요. 아이콘으로 열면 위젯 화면이 떠요.");
+      parts.push(hasPip
+        ? "이 브라우저는 '항상 위에 띄우기'를 지원해요. 다른 앱 위에도 포스트잇이 계속 떠 있어요."
+        : "항상 위에 띄우기는 PC의 Chrome·Edge에서만 돼요. 여기서는 작은 창으로 열려요.");
+      pipNote.textContent = parts.join(" ");
     }
 
     if (installBtn) {
@@ -2044,6 +2346,7 @@
     document.getElementById("theme-toggle-btn").addEventListener("click", toggleTheme);
     document.getElementById("sync-status-btn").addEventListener("click", () => openModal("sync-modal"));
     document.getElementById("widget-guide-btn").addEventListener("click", () => openModal("widget-modal"));
+    document.getElementById("back-to-widget-btn").addEventListener("click", goToWidget);
 
     // View mode toggle
     document.getElementById("view-grid-btn").addEventListener("click", () => {
@@ -2339,6 +2642,19 @@
       processIncomingUrlHash();
     });
 
+    // 편집 중에 미뤄 둔 원격 변경: 포커스가 그 카드 밖으로 나가면(다른 카드로 옮기지 않았을 때,
+    // 또는 창 전환 시) 전체 렌더를 한 번 실행한다. focusout 직후에는 새 포커스가 아직 없어서 한 틱 뒤에 확인.
+    document.addEventListener("focusout", () => {
+      setTimeout(flushDeferredRender, 0);
+    });
+
+    // 좁은 화면 ↔ 넓은 화면을 오갈 때(회전 등) 자유 보드 배치를 다시 계산
+    if (narrowMedia) {
+      const onNarrowChange = () => renderAll({ preserveActiveFocus: true, changedNoteIds: [] });
+      if (narrowMedia.addEventListener) narrowMedia.addEventListener("change", onNarrowChange);
+      else if (narrowMedia.addListener) narrowMedia.addListener(onNarrowChange);
+    }
+
     // Update relative timestamps every minute
     setInterval(() => {
       for (const note of getActiveNotes()) {
@@ -2364,7 +2680,9 @@
 
   // ===== Init =====
   async function init() {
-    applyTheme();
+    // 전체 보드의 "위젯으로" 버튼은 설치 앱으로 실행 중일 때만 보인다.
+    const backToWidgetBtn = document.getElementById("back-to-widget-btn");
+    if (backToWidgetBtn) backToWidgetBtn.classList.toggle("hidden", !(ui.installedApp && !ui.widgetMode));    applyTheme();
     initLocalBroadcast();
     bindEvents();
     renderAll();

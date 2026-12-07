@@ -1,8 +1,9 @@
 {
   "name": "포스트잇 메모 (my-memo)",
   "short_name": "포스트잇 메모",
-  "description": "로그인 없이 Mac·Windows·iOS·Android 실시간 동기화되는 포스트잇 위젯 메모장",
-  "start_url": "./index.html",
+  "description": "아이콘을 누르면 고정한 포스트잇이 위젯으로 바로 뜨는 로그인 없는 동기화 메모장",
+  "id": "./index.html",
+  "start_url": "./index.html?widget=pinned",
   "scope": "./",
   "display": "standalone",
   "background_color": "#f6f4ef",
@@ -18,8 +19,21 @@
   ],
   "shortcuts": [
     {
+      "name": "전체 보드",
+      "short_name": "전체 보드",
+      "description": "모든 포스트잇을 그리드·자유 보드로 보기",
+      "url": "./index.html?app=board",
+      "icons": [
+        {
+          "src": "icon.svg",
+          "sizes": "any",
+          "type": "image/svg+xml"
+        }
+      ]
+    },
+    {
       "name": "고정 포스트잇 위젯",
-      "short_name": "위젯 보기",
+      "short_name": "위젯",
       "url": "./index.html?widget=pinned",
       "icons": [
         {
