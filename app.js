@@ -1,3 +1,2380 @@
 "use strict";
-// 웹앱 코드는 여기에. 빌드 도구·외부 라이브러리 없이 브라우저에서 그대로 돈다.
-document.getElementById("status").dataset.ready = "1";
+
+(() => {
+  // ===== Constants =====
+  const STORAGE_KEY = "mymemo_data_v1";
+  const SETTINGS_KEY = "mymemo_settings_v1";
+  const DIRTY_KEY = "mymemo_dirty_v1";
+  const CHANNEL_NAME = "my-memo-local-sync-v1";
+  const DEFAULT_RELAY = "https://ntfy.sh";
+  const COLORS = ["yellow", "pink", "mint", "sky", "lavender", "peach"];
+  const COLOR_LABELS = {
+    yellow: "노랑",
+    pink: "핑크",
+    mint: "민트",
+    sky: "스카이",
+    lavender: "라벤더",
+    peach: "피치"
+  };
+
+  // ===== State =====
+  let state = loadState();
+  let settings = loadSettings();
+  let dirtyNoteIds = loadDirtyIds();
+
+  let ui = {
+    search: "",
+    colorFilter: "all",
+    pinnedOnly: false,
+    widgetMode: new URLSearchParams(window.location.search).get("widget") || null,
+    syncStatus: "local", // local | syncing | connected | offline | error
+    lastSyncAt: 0,
+    pendingSnapshotNotes: null,
+    deferredInstallPrompt: null,
+    activePip: null // { win, noteId }
+  };
+
+  // Sync runtime
+  let syncCreds = null; // { normalized, topic, aesKey }
+  let eventSource = null;
+  let reconnectTimer = null;
+  let debouncePushTimers = new Map();
+  let seenRelayIds = new Set();
+  let chunkBuffers = new Map();
+  let lastPeerReplyAt = new Map();
+  let pushQueue = Promise.resolve();
+  let broadcastChannel = null;
+
+  // ===== Utilities =====
+  function randomId(prefix = "n") {
+    const bytes = new Uint8Array(8);
+    if (window.crypto && window.crypto.getRandomValues) {
+      window.crypto.getRandomValues(bytes);
+    } else {
+      for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+    }
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    return `${prefix}_${hex}`;
+  }
+
+  function generateSyncCode() {
+    // Unambiguous uppercase alphanumeric characters (32 chars -> 5 bits each, 16 chars -> 80 bits entropy)
+    const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    const bytes = new Uint8Array(16);
+    window.crypto.getRandomValues(bytes);
+    let raw = "";
+    for (let i = 0; i < 16; i++) {
+      raw += alphabet[bytes[i] % alphabet.length];
+    }
+    return `${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8, 12)}-${raw.slice(12, 16)}`;
+  }
+
+  function normalizeSyncKey(key) {
+    return String(key || "").trim().toUpperCase().replace(/\s+/g, "");
+  }
+
+  function getBasePageUrl() {
+    return window.location.origin + window.location.pathname;
+  }
+
+  function formatRelativeTime(ts) {
+    if (!ts) return "";
+    const diff = Date.now() - ts;
+    if (diff < 45 * 1000) return "방금 전";
+    if (diff < 60 * 60 * 1000) return `${Math.floor(diff / 60000)}분 전`;
+    if (diff < 24 * 60 * 60 * 1000) return `${Math.floor(diff / 3600000)}시간 전`;
+    const d = new Date(ts);
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    const h = String(d.getHours()).padStart(2, "0");
+    const min = String(d.getMinutes()).padStart(2, "0");
+    return `${m}/${day} ${h}:${min}`;
+  }
+
+  function bytesToBase64Url(bytes) {
+    let binary = "";
+    const step = 0x8000;
+    for (let i = 0; i < bytes.length; i += step) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + step));
+    }
+    return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+
+  function base64UrlToBytes(str) {
+    let b64 = String(str || "").replace(/-/g, "+").replace(/_/g, "/");
+    while (b64.length % 4) b64 += "=";
+    const binary = atob(b64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return bytes;
+  }
+
+  function hasWebCrypto() {
+    return Boolean(window.crypto && window.crypto.subtle);
+  }
+
+  function sanitizeRelayUrl(url) {
+    const trimmed = String(url || "").trim().replace(/\/+$/, "");
+    if (!trimmed) return DEFAULT_RELAY;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return DEFAULT_RELAY;
+      return parsed.origin + parsed.pathname.replace(/\/+$/, "");
+    } catch {
+      return DEFAULT_RELAY;
+    }
+  }
+
+  // ===== Storage =====
+  function loadState() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object" && parsed.notes && typeof parsed.notes === "object") {
+          if (!parsed.deviceId) parsed.deviceId = randomId("dev");
+          return parsed;
+        }
+      }
+    } catch {
+      // Fallback to fresh state
+    }
+
+    const fresh = {
+      version: 1,
+      deviceId: randomId("dev"),
+      notes: {}
+    };
+
+    // Only seed starter notes if first visit and not opening a room/snapshot link
+    const hash = window.location.hash || "";
+    const hasIncomingLink = hash.startsWith("#room=") || hash.startsWith("#snap=");
+    if (!hasIncomingLink) {
+      const now = Date.now();
+      const welcomeId = randomId("n");
+      const todoId = randomId("n");
+      fresh.notes[welcomeId] = {
+        id: welcomeId,
+        title: "포스트잇 메모에 오신 걸 환영해요!",
+        body: "로그인 없이 Mac · Windows · iOS · Android 어디서나 메모를 동기화하고 포스트잇 위젯으로 띄울 수 있어요.",
+        items: [
+          { id: randomId("c"), text: "상단 '로컬 저장' 버튼에서 동기화 코드 만들기", done: false },
+          { id: randomId("c"), text: "포스트잇 위 ⧉ 버튼으로 바탕화면 플로팅 위젯 띄우기", done: false },
+          { id: randomId("c"), text: "자유 보드에서 포스트잇 드래그해서 배치해 보기", done: false }
+        ],
+        color: "yellow",
+        pinned: true,
+        x: 28,
+        y: 28,
+        w: 300,
+        h: 310,
+        z: 2,
+        createdAt: now - 1000,
+        updatedAt: now - 1000,
+        deleted: false
+      };
+      fresh.notes[todoId] = {
+        id: todoId,
+        title: "빠른 메모",
+        body: "색상을 바꾸거나 고정(📌)해두면 위젯에서도 바로 확인할 수 있습니다.\n모든 변경사항은 자동으로 저장됩니다.",
+        items: [],
+        color: "mint",
+        pinned: false,
+        x: 356,
+        y: 36,
+        w: 270,
+        h: 240,
+        z: 1,
+        createdAt: now,
+        updatedAt: now,
+        deleted: false
+      };
+    }
+
+    saveStateRaw(fresh);
+    return fresh;
+  }
+
+  function saveStateRaw(data) {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    } catch {
+      showToast("저장 공간이 부족해 로컬 저장에 실패했습니다.");
+    }
+  }
+
+  function loadSettings() {
+    const defaults = {
+      syncKey: "",
+      relayUrl: DEFAULT_RELAY,
+      viewMode: "grid",
+      theme: "auto"
+    };
+    try {
+      const raw = localStorage.getItem(SETTINGS_KEY);
+      if (raw) {
+        return { ...defaults, ...JSON.parse(raw) };
+      }
+    } catch {
+      // Ignore corrupt settings
+    }
+    return defaults;
+  }
+
+  function saveSettings() {
+    try {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    } catch {
+      // Ignore
+    }
+  }
+
+  function loadDirtyIds() {
+    try {
+      const raw = localStorage.getItem(DIRTY_KEY);
+      if (raw) {
+        const arr = JSON.parse(raw);
+        if (Array.isArray(arr)) return new Set(arr);
+      }
+    } catch {
+      // Ignore
+    }
+    return new Set();
+  }
+
+  function saveDirtyIds() {
+    try {
+      localStorage.setItem(DIRTY_KEY, JSON.stringify(Array.from(dirtyNoteIds)));
+    } catch {
+      // Ignore
+    }
+  }
+
+  function markNoteDirty(noteId) {
+    if (!settings.syncKey) return;
+    dirtyNoteIds.add(noteId);
+    saveDirtyIds();
+  }
+
+  function clearNoteDirty(noteId) {
+    if (dirtyNoteIds.delete(noteId)) {
+      saveDirtyIds();
+    }
+  }
+
+  function persistState({ broadcast = true, changedNoteId = null } = {}) {
+    saveStateRaw(state);
+    if (broadcast) {
+      broadcastLocalChange(changedNoteId);
+    }
+    if (changedNoteId && ui.activePip && ui.activePip.noteId === changedNoteId) {
+      syncPipContent();
+    }
+  }
+
+  // ===== Same-Device Cross-Tab / Widget Sync =====
+  function initLocalBroadcast() {
+    if ("BroadcastChannel" in window) {
+      broadcastChannel = new BroadcastChannel(CHANNEL_NAME);
+      broadcastChannel.onmessage = (ev) => {
+        const msg = ev.data;
+        if (!msg || msg.from === state.deviceId + "_" + tabSessionId) return;
+        if (msg.type === "state-updated") {
+          reloadStateFromStorage(msg.noteId);
+        } else if (msg.type === "settings-updated") {
+          settings = loadSettings();
+          applyTheme();
+          refreshSyncConnection();
+        }
+      };
+    }
+
+    window.addEventListener("storage", (ev) => {
+      if (ev.key === STORAGE_KEY) {
+        reloadStateFromStorage(null);
+      } else if (ev.key === SETTINGS_KEY) {
+        settings = loadSettings();
+        applyTheme();
+        refreshSyncConnection();
+      }
+    });
+  }
+
+  const tabSessionId = randomId("tab");
+
+  function broadcastLocalChange(noteId) {
+    if (broadcastChannel) {
+      broadcastChannel.postMessage({
+        type: "state-updated",
+        from: state.deviceId + "_" + tabSessionId,
+        noteId
+      });
+    }
+  }
+
+  function broadcastSettingsChange() {
+    if (broadcastChannel) {
+      broadcastChannel.postMessage({
+        type: "settings-updated",
+        from: state.deviceId + "_" + tabSessionId
+      });
+    }
+  }
+
+  function reloadStateFromStorage(changedNoteId) {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return;
+      const incoming = JSON.parse(raw);
+      if (!incoming || !incoming.notes) return;
+      state.notes = incoming.notes;
+      renderAll({ preserveActiveFocus: true, changedNoteId });
+      syncPipContent();
+    } catch {
+      // Ignore
+    }
+  }
+
+  // ===== Theme =====
+  function getEffectiveTheme() {
+    if (settings.theme === "dark" || settings.theme === "light") return settings.theme;
+    return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  }
+
+  function applyTheme() {
+    const theme = getEffectiveTheme();
+    document.documentElement.dataset.theme = theme;
+    const icon = document.getElementById("theme-icon");
+    if (icon) icon.textContent = theme === "dark" ? "☀️" : "🌙";
+    if (ui.activePip && ui.activePip.win && !ui.activePip.win.closed) {
+      ui.activePip.win.document.documentElement.dataset.theme = theme;
+    }
+  }
+
+  function toggleTheme() {
+    const current = getEffectiveTheme();
+    settings.theme = current === "dark" ? "light" : "dark";
+    saveSettings();
+    applyTheme();
+    broadcastSettingsChange();
+  }
+
+  // ===== Note Operations =====
+  function getMaxZ() {
+    let maxZ = 1;
+    for (const note of Object.values(state.notes)) {
+      if (!note.deleted && typeof note.z === "number" && note.z > maxZ) {
+        maxZ = note.z;
+      }
+    }
+    return maxZ;
+  }
+
+  function getActiveNotes() {
+    return Object.values(state.notes).filter((n) => n && !n.deleted);
+  }
+
+  function createNote(overrides = {}) {
+    const activeCount = getActiveNotes().length;
+    const now = Date.now();
+    const id = randomId("n");
+    const col = activeCount % 4;
+    const row = Math.floor(activeCount / 4);
+    const note = {
+      id,
+      title: "",
+      body: "",
+      items: [],
+      color: COLORS[activeCount % COLORS.length],
+      pinned: false,
+      x: 28 + col * 300 + (row % 2) * 18,
+      y: 28 + row * 260,
+      w: 276,
+      h: 244,
+      z: getMaxZ() + 1,
+      createdAt: now,
+      updatedAt: now,
+      deleted: false,
+      ...overrides
+    };
+
+    state.notes[id] = note;
+    persistState({ changedNoteId: id });
+    scheduleNotePush(id, 400);
+    renderAll();
+
+    // Focus the newly created note body
+    requestAnimationFrame(() => {
+      const card = document.querySelector(`.note-card[data-id="${id}"]`);
+      if (card) {
+        const bodyInput = card.querySelector(".note-body");
+        if (bodyInput) bodyInput.focus();
+      }
+    });
+    return note;
+  }
+
+  function updateNote(id, patch, { rerender = false, debounceMs = 800 } = {}) {
+    const note = state.notes[id];
+    if (!note) return;
+    Object.assign(note, patch, { updatedAt: Date.now() });
+    persistState({ changedNoteId: id });
+    scheduleNotePush(id, debounceMs);
+    if (rerender) {
+      renderAll();
+    } else {
+      updateNoteFooterTimestamp(id);
+    }
+  }
+
+  function deleteNote(id) {
+    const note = state.notes[id];
+    if (!note || note.deleted) return;
+    const backup = JSON.parse(JSON.stringify(note));
+    note.deleted = true;
+    note.updatedAt = Date.now();
+    persistState({ changedNoteId: id });
+    scheduleNotePush(id, 200);
+    renderAll();
+
+    if (ui.activePip && ui.activePip.noteId === id) {
+      closePipWindow();
+    }
+
+    showToast("포스트잇을 삭제했습니다.", {
+      actionLabel: "되돌리기",
+      onAction: () => {
+        state.notes[id] = { ...backup, deleted: false, updatedAt: Date.now() };
+        persistState({ changedNoteId: id });
+        scheduleNotePush(id, 200);
+        renderAll();
+      }
+    });
+  }
+
+  function duplicateNote(id) {
+    const src = state.notes[id];
+    if (!src || src.deleted) return;
+    createNote({
+      title: src.title ? `${src.title} (복사)` : "",
+      body: src.body,
+      items: (src.items || []).map((it) => ({ id: randomId("c"), text: it.text, done: it.done })),
+      color: src.color,
+      pinned: false,
+      x: (src.x || 28) + 28,
+      y: (src.y || 28) + 28,
+      w: src.w || 276,
+      h: src.h || 244
+    });
+    showToast("포스트잇을 복제했습니다.");
+  }
+
+  function arrangeBoardNotes() {
+    const notes = getFilteredNotes();
+    const workspace = document.getElementById("workspace");
+    const availW = Math.max(320, (workspace ? workspace.clientWidth : 900) - 40);
+    const cardW = 280;
+    const gap = 22;
+    const cols = Math.max(1, Math.floor((availW + gap) / (cardW + gap)));
+    const now = Date.now();
+
+    notes.forEach((note, idx) => {
+      const col = idx % cols;
+      const row = Math.floor(idx / cols);
+      note.x = 24 + col * (cardW + gap);
+      note.y = 24 + row * 276;
+      note.w = cardW;
+      note.h = 250;
+      note.z = idx + 1;
+      note.updatedAt = now + idx;
+      markNoteDirty(note.id);
+    });
+
+    persistState();
+    renderAll();
+    if (syncCreds) pushFullSnapshot();
+    showToast("포스트잇을 가지런히 정렬했습니다.");
+  }
+
+  function mergeNotesList(incomingList) {
+    let changed = false;
+    let addedCount = 0;
+    let updatedCount = 0;
+
+    for (const raw of incomingList) {
+      if (!raw || typeof raw !== "object" || !raw.id) continue;
+      const normalized = normalizeIncomingNote(raw);
+      const existing = state.notes[normalized.id];
+      if (!existing) {
+        state.notes[normalized.id] = normalized;
+        changed = true;
+        if (!normalized.deleted) addedCount++;
+      } else if (normalized.updatedAt > (existing.updatedAt || 0)) {
+        state.notes[normalized.id] = normalized;
+        changed = true;
+        updatedCount++;
+      }
+    }
+
+    if (changed) {
+      persistState({ broadcast: true });
+      renderAll({ preserveActiveFocus: true });
+      syncPipContent();
+    }
+    return { changed, addedCount, updatedCount };
+  }
+
+  function normalizeIncomingNote(raw) {
+    return {
+      id: String(raw.id),
+      title: typeof raw.title === "string" ? raw.title : "",
+      body: typeof raw.body === "string" ? raw.body : "",
+      items: Array.isArray(raw.items)
+        ? raw.items.map((it) => ({
+            id: String(it.id || randomId("c")),
+            text: typeof it.text === "string" ? it.text : "",
+            done: Boolean(it.done)
+          }))
+        : [],
+      color: COLORS.includes(raw.color) ? raw.color : "yellow",
+      pinned: Boolean(raw.pinned),
+      x: typeof raw.x === "number" && Number.isFinite(raw.x) ? Math.max(12, raw.x) : 28,
+      y: typeof raw.y === "number" && Number.isFinite(raw.y) ? Math.max(12, raw.y) : 28,
+      w: typeof raw.w === "number" && Number.isFinite(raw.w) ? Math.max(220, raw.w) : 276,
+      h: typeof raw.h === "number" && Number.isFinite(raw.h) ? Math.max(190, raw.h) : 244,
+      z: typeof raw.z === "number" && Number.isFinite(raw.z) ? raw.z : 1,
+      createdAt: typeof raw.createdAt === "number" ? raw.createdAt : Date.now(),
+      updatedAt: typeof raw.updatedAt === "number" ? raw.updatedAt : Date.now(),
+      deleted: Boolean(raw.deleted)
+    };
+  }
+
+  // ===== E2EE Crypto (Web Crypto API) =====
+  async function deriveSyncCredentials(rawKey) {
+    const normalized = normalizeSyncKey(rawKey);
+    const enc = new TextEncoder();
+    const digest = await crypto.subtle.digest("SHA-256", enc.encode("my-memo-room-topic-v1:" + normalized));
+    const topicHex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("").slice(0, 28);
+    const topic = "mmv1_" + topicHex;
+
+    const keyMaterial = await crypto.subtle.importKey(
+      "raw",
+      enc.encode(normalized),
+      "PBKDF2",
+      false,
+      ["deriveKey"]
+    );
+
+    const aesKey = await crypto.subtle.deriveKey(
+      {
+        name: "PBKDF2",
+        salt: enc.encode("my-memo-e2ee-salt-v1:" + topicHex),
+        iterations: 100000,
+        hash: "SHA-256"
+      },
+      keyMaterial,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt", "decrypt"]
+    );
+
+    return { normalized, topic, aesKey };
+  }
+
+  async function encryptPayload(aesKey, text) {
+    const iv = new Uint8Array(12);
+    crypto.getRandomValues(iv);
+    const plainBytes = new TextEncoder().encode(text);
+    const cipherBuf = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, aesKey, plainBytes);
+    return `v1.${bytesToBase64Url(iv)}.${bytesToBase64Url(new Uint8Array(cipherBuf))}`;
+  }
+
+  async function decryptPayload(aesKey, encoded) {
+    if (typeof encoded !== "string" || !encoded.startsWith("v1.")) return null;
+    const parts = encoded.split(".");
+    if (parts.length !== 3) return null;
+    const iv = base64UrlToBytes(parts[1]);
+    const cipherBytes = base64UrlToBytes(parts[2]);
+    const plainBuf = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, aesKey, cipherBytes);
+    return new TextDecoder().decode(plainBuf);
+  }
+
+  // ===== Cloud Relay Sync Engine (ntfy.sh / custom ntfy) =====
+  function setSyncStatus(status, labelOverride = null) {
+    ui.syncStatus = status;
+    const pill = document.getElementById("sync-status-btn");
+    const label = document.getElementById("sync-label");
+    if (pill) pill.dataset.state = status;
+
+    const labels = {
+      local: "로컬 저장",
+      syncing: "동기화 중...",
+      connected: "실시간 동기화",
+      offline: "오프라인",
+      error: "동기화 재시도"
+    };
+    if (label) label.textContent = labelOverride || labels[status] || "로컬 저장";
+
+    const widgetDot = document.getElementById("widget-sync-dot");
+    if (widgetDot) {
+      widgetDot.dataset.state = status;
+      widgetDot.title = labelOverride || labels[status] || "";
+    }
+
+    updateSyncModalUI();
+  }
+
+  function closeEventSource() {
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    if (eventSource) {
+      eventSource.close();
+      eventSource = null;
+    }
+  }
+
+  async function refreshSyncConnection({ isNewJoin = false } = {}) {
+    closeEventSource();
+    syncCreds = null;
+
+    if (!settings.syncKey) {
+      setSyncStatus("local");
+      return;
+    }
+
+    if (!hasWebCrypto()) {
+      setSyncStatus("error", "HTTPS 필요");
+      return;
+    }
+
+    if (!navigator.onLine) {
+      setSyncStatus("offline");
+      return;
+    }
+
+    setSyncStatus("syncing");
+    try {
+      syncCreds = await deriveSyncCredentials(settings.syncKey);
+    } catch {
+      setSyncStatus("error");
+      return;
+    }
+
+    // 1. Poll recent cached messages from relay
+    await pollRelayMessages();
+
+    // 2. Open live SSE stream
+    openRelayStream();
+
+    // 3. Flush dirty notes or push initial snapshot on new join (if we have local notes)
+    if (isNewJoin && Object.keys(state.notes).length > 0) {
+      await pushFullSnapshot();
+    } else if (dirtyNoteIds.size > 0) {
+      await flushDirtyNotes();
+    }
+
+    // 4. Ask any currently online peer to share newer state
+    enqueueRelayEnvelope({
+      type: "hello",
+      from: state.deviceId,
+      ts: Date.now()
+    });
+  }
+
+  function openRelayStream() {
+    if (!syncCreds) return;
+    closeEventSource();
+
+    const relay = sanitizeRelayUrl(settings.relayUrl);
+    const sseUrl = `${relay}/${syncCreds.topic}/sse?since=all`;
+
+    try {
+      const es = new EventSource(sseUrl);
+      eventSource = es;
+
+      es.onopen = () => {
+        ui.lastSyncAt = Date.now();
+        setSyncStatus("connected");
+        if (dirtyNoteIds.size > 0) flushDirtyNotes();
+      };
+
+      es.onmessage = (ev) => {
+        if (!ev.data) return;
+        try {
+          const data = JSON.parse(ev.data);
+          if (data && data.event === "message" && data.message) {
+            handleIncomingRelayRaw(data.message, data.id);
+          }
+        } catch {
+          // Ignore keepalive or malformed frame
+        }
+      };
+
+      es.onerror = () => {
+        if (!navigator.onLine) {
+          setSyncStatus("offline");
+          return;
+        }
+        setSyncStatus("error", "재연결 중...");
+        closeEventSource();
+        reconnectTimer = setTimeout(() => {
+          if (syncCreds && navigator.onLine) {
+            pollRelayMessages().finally(() => openRelayStream());
+          }
+        }, 4000);
+      };
+    } catch {
+      setSyncStatus("error");
+    }
+  }
+
+  async function pollRelayMessages() {
+    if (!syncCreds || !navigator.onLine) return;
+    const relay = sanitizeRelayUrl(settings.relayUrl);
+    const url = `${relay}/${syncCreds.topic}/json?poll=1&since=all`;
+
+    try {
+      const res = await fetch(url, { method: "GET", cache: "no-store" });
+      if (!res.ok) throw new Error("poll failed");
+      const text = await res.text();
+      const lines = text.split("\n").filter(Boolean);
+      for (const line of lines) {
+        try {
+          const obj = JSON.parse(line);
+          if (obj && obj.event === "message" && obj.message) {
+            await handleIncomingRelayRaw(obj.message, obj.id);
+          }
+        } catch {
+          // Ignore single malformed line
+        }
+      }
+      ui.lastSyncAt = Date.now();
+      setSyncStatus("connected");
+    } catch {
+      if (!navigator.onLine) {
+        setSyncStatus("offline");
+      } else {
+        setSyncStatus("error");
+      }
+    }
+  }
+
+  async function handleIncomingRelayRaw(rawMessage, relayMsgId) {
+    if (!syncCreds) return;
+    if (relayMsgId && seenRelayIds.has(relayMsgId)) return;
+    if (relayMsgId) {
+      seenRelayIds.add(relayMsgId);
+      if (seenRelayIds.size > 1500) {
+        const first = seenRelayIds.values().next().value;
+        seenRelayIds.delete(first);
+      }
+    }
+
+    let decrypted;
+    try {
+      decrypted = await decryptPayload(syncCreds.aesKey, rawMessage.trim());
+    } catch {
+      // Wrong key or corrupted payload — safely ignore
+      return;
+    }
+    if (!decrypted) return;
+
+    let envelope;
+    try {
+      envelope = JSON.parse(decrypted);
+    } catch {
+      return;
+    }
+    if (!envelope || typeof envelope !== "object") return;
+    if (envelope.from === state.deviceId) return;
+
+    if (envelope.type === "chunk") {
+      handleIncomingChunk(envelope);
+      return;
+    }
+
+    processSyncEnvelope(envelope);
+  }
+
+  function handleIncomingChunk(env) {
+    const { mid, idx, total, data } = env;
+    if (!mid || typeof idx !== "number" || typeof total !== "number" || total <= 0 || total > 80) return;
+
+    // Cleanup stale buffers (> 5 min)
+    const now = Date.now();
+    for (const [k, v] of chunkBuffers.entries()) {
+      if (now - v.createdAt > 5 * 60 * 1000) chunkBuffers.delete(k);
+    }
+
+    let entry = chunkBuffers.get(mid);
+    if (!entry) {
+      entry = { parts: new Array(total), received: 0, total, createdAt: now };
+      chunkBuffers.set(mid, entry);
+    }
+    if (entry.parts[idx] === undefined) {
+      entry.parts[idx] = data;
+      entry.received++;
+    }
+
+    if (entry.received === entry.total) {
+      chunkBuffers.delete(mid);
+      try {
+        const fullB64 = entry.parts.join("");
+        const jsonStr = new TextDecoder().decode(base64UrlToBytes(fullB64));
+        const inner = JSON.parse(jsonStr);
+        if (inner && inner.from !== state.deviceId) {
+          processSyncEnvelope(inner);
+        }
+      } catch {
+        // Ignore broken reassembly
+      }
+    }
+  }
+
+  function processSyncEnvelope(env) {
+    ui.lastSyncAt = Date.now();
+
+    if (env.type === "note" && env.note) {
+      mergeNotesList([env.note]);
+      updateSyncModalUI();
+    } else if (env.type === "snapshot" && Array.isArray(env.notes)) {
+      mergeNotesList(env.notes);
+      updateSyncModalUI();
+    } else if (env.type === "hello" && env.from) {
+      // Respond to online peer with our notes (throttled per peer to avoid storms)
+      const prev = lastPeerReplyAt.get(env.from) || 0;
+      if (Date.now() - prev > 12000) {
+        lastPeerReplyAt.set(env.from, Date.now());
+        const allNotes = Object.values(state.notes);
+        if (allNotes.length > 0) {
+          pushFullSnapshot();
+        }
+      }
+    }
+  }
+
+  function scheduleNotePush(noteId, delayMs = 800) {
+    if (!settings.syncKey) return;
+    markNoteDirty(noteId);
+
+    const existingTimer = debouncePushTimers.get(noteId);
+    if (existingTimer) clearTimeout(existingTimer);
+
+    const timer = setTimeout(() => {
+      debouncePushTimers.delete(noteId);
+      pushSingleNote(noteId);
+    }, delayMs);
+    debouncePushTimers.set(noteId, timer);
+  }
+
+  async function pushSingleNote(noteId) {
+    if (!syncCreds || !navigator.onLine) {
+      if (settings.syncKey && !navigator.onLine) setSyncStatus("offline");
+      return;
+    }
+    const note = state.notes[noteId];
+    if (!note) return;
+
+    const sentNote = JSON.parse(JSON.stringify(note));
+    const ok = await enqueueRelayEnvelope({
+      type: "note",
+      from: state.deviceId,
+      note: sentNote
+    });
+    if (ok) {
+      if (JSON.stringify(state.notes[noteId]) === JSON.stringify(sentNote)) clearNoteDirty(noteId);
+      ui.lastSyncAt = Date.now();
+      setSyncStatus("connected");
+    }
+  }
+
+  async function flushDirtyNotes() {
+    if (!syncCreds || !navigator.onLine) return;
+    const ids = Array.from(dirtyNoteIds);
+    for (const id of ids) {
+      await pushSingleNote(id);
+    }
+  }
+
+  async function pushFullSnapshot() {
+    if (!syncCreds || !navigator.onLine) {
+      if (settings.syncKey && !navigator.onLine) setSyncStatus("offline");
+      return false;
+    }
+    setSyncStatus("syncing");
+    const allNotes = JSON.parse(JSON.stringify(Object.values(state.notes)));
+    const ok = await enqueueRelayEnvelope({
+      type: "snapshot",
+      from: state.deviceId,
+      notes: allNotes
+    });
+    if (ok) {
+      for (const note of allNotes) {
+        if (JSON.stringify(state.notes[note.id]) === JSON.stringify(note)) clearNoteDirty(note.id);
+      }
+      ui.lastSyncAt = Date.now();
+      setSyncStatus("connected");
+    }
+    return ok;
+  }
+
+  function enqueueRelayEnvelope(envelope) {
+    const task = pushQueue.then(() => sendRelayEnvelope(envelope));
+    pushQueue = task.catch(() => {});
+    return task;
+  }
+
+  async function sendRelayEnvelope(envelope) {
+    if (!syncCreds || !navigator.onLine) return false;
+    const relay = sanitizeRelayUrl(settings.relayUrl);
+    const postUrl = `${relay}/${syncCreds.topic}`;
+    const rawJson = JSON.stringify(envelope);
+    const rawBytes = new TextEncoder().encode(rawJson);
+
+    try {
+      // Keep every encrypted ntfy message comfortably under 4096 bytes
+      if (rawBytes.length <= 1800) {
+        const cipher = await encryptPayload(syncCreds.aesKey, rawJson);
+        const res = await fetch(postUrl, { method: "POST", body: cipher });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return true;
+      }
+
+      // Split into encrypted chunks
+      const b64 = bytesToBase64Url(rawBytes);
+      const chunkSize = 1400;
+      const total = Math.ceil(b64.length / chunkSize);
+      const mid = randomId("m");
+
+      for (let idx = 0; idx < total; idx++) {
+        const chunkEnv = {
+          type: "chunk",
+          from: state.deviceId,
+          mid,
+          idx,
+          total,
+          data: b64.slice(idx * chunkSize, (idx + 1) * chunkSize)
+        };
+        const cipher = await encryptPayload(syncCreds.aesKey, JSON.stringify(chunkEnv));
+        const res = await fetch(postUrl, { method: "POST", body: cipher });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        if (idx + 1 < total) {
+          await new Promise((r) => setTimeout(r, 140));
+        }
+      }
+      return true;
+    } catch {
+      if (!navigator.onLine) {
+        setSyncStatus("offline");
+      } else {
+        setSyncStatus("error");
+      }
+      return false;
+    }
+  }
+
+  // ===== Snapshot URL Compression (#snap=...) & #room= Handling =====
+  async function encodeSnapshotPayload(notes) {
+    const compact = notes.map((n) => ({
+      id: n.id,
+      title: n.title,
+      body: n.body,
+      items: n.items,
+      color: n.color,
+      pinned: n.pinned,
+      x: n.x,
+      y: n.y,
+      w: n.w,
+      h: n.h,
+      z: n.z,
+      createdAt: n.createdAt,
+      updatedAt: n.updatedAt,
+      deleted: false
+    }));
+    const bytes = new TextEncoder().encode(JSON.stringify(compact));
+
+    if ("CompressionStream" in window) {
+      try {
+        const cs = new CompressionStream("gzip");
+        const writer = cs.writable.getWriter();
+        writer.write(bytes);
+        writer.close();
+        const compressedBuf = await new Response(cs.readable).arrayBuffer();
+        return "gz." + bytesToBase64Url(new Uint8Array(compressedBuf));
+      } catch {
+        // Fallback to raw
+      }
+    }
+    return "raw." + bytesToBase64Url(bytes);
+  }
+
+  async function decodeSnapshotPayload(encoded) {
+    if (encoded.startsWith("gz.")) {
+      if (!("DecompressionStream" in window)) {
+        throw new Error("이 브라우저는 압축된 스냅샷 해제를 지원하지 않습니다. JSON 파일을 사용해 주세요.");
+      }
+      const bytes = base64UrlToBytes(encoded.slice(3));
+      const ds = new DecompressionStream("gzip");
+      const writer = ds.writable.getWriter();
+      writer.write(bytes);
+      writer.close();
+      const plainBuf = await new Response(ds.readable).arrayBuffer();
+      return JSON.parse(new TextDecoder().decode(plainBuf));
+    }
+    if (encoded.startsWith("raw.")) {
+      const bytes = base64UrlToBytes(encoded.slice(4));
+      return JSON.parse(new TextDecoder().decode(bytes));
+    }
+    throw new Error("알 수 없는 스냅샷 형식입니다.");
+  }
+
+  async function processIncomingUrlHash() {
+    const hash = window.location.hash || "";
+    if (!hash) return;
+
+    if (hash.startsWith("#room=")) {
+      const rawKey = decodeURIComponent(hash.slice(6));
+      const normalized = normalizeSyncKey(rawKey);
+      // Clear secret sync code from address bar after reading
+      history.replaceState(null, "", window.location.pathname + window.location.search);
+
+      if (normalized.length >= 6) {
+        settings.syncKey = normalized;
+        saveSettings();
+        broadcastSettingsChange();
+        showToast("동기화 방에 연결했습니다. 메모를 불러오는 중...");
+        await refreshSyncConnection({ isNewJoin: true });
+      }
+    } else if (hash.startsWith("#snap=")) {
+      const payload = hash.slice(6);
+      history.replaceState(null, "", window.location.pathname + window.location.search);
+      try {
+        const list = await decodeSnapshotPayload(payload);
+        if (Array.isArray(list) && list.length > 0) {
+          ui.pendingSnapshotNotes = list;
+          const summary = document.getElementById("snapshot-summary");
+          if (summary) {
+            summary.textContent = `공유 링크에 포스트잇 ${list.length}개가 들어 있습니다. 현재 메모장에 병합할까요?`;
+          }
+          openModal("snapshot-modal");
+        }
+      } catch (err) {
+        showToast(err.message || "스냅샷 링크를 읽지 못했습니다.");
+      }
+    }
+  }
+
+  // ===== Filtering & Sorting =====
+  function getFilteredNotes() {
+    const q = ui.search.trim().toLowerCase();
+    return getActiveNotes()
+      .filter((n) => {
+        if (ui.colorFilter !== "all" && n.color !== ui.colorFilter) return false;
+        if (ui.pinnedOnly && !n.pinned) return false;
+        if (!q) return true;
+        const inTitle = (n.title || "").toLowerCase().includes(q);
+        const inBody = (n.body || "").toLowerCase().includes(q);
+        const inItems = (n.items || []).some((it) => (it.text || "").toLowerCase().includes(q));
+        return inTitle || inBody || inItems;
+      })
+      .sort((a, b) => {
+        if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+        return (b.updatedAt || 0) - (a.updatedAt || 0);
+      });
+  }
+
+  // ===== Rendering =====
+  function renderAll({ preserveActiveFocus = false, changedNoteId = null } = {}) {
+    if (ui.widgetMode) {
+      renderWidgetMode();
+      return;
+    }
+
+    // If a remote update arrived while the user is typing in a specific note,
+    // avoid tearing down the DOM if the active element is inside an input of the same note.
+    if (preserveActiveFocus) {
+      const active = document.activeElement;
+      if (active && active.closest && active.closest(".note-card")) {
+        const activeCardId = active.closest(".note-card").dataset.id;
+        if (!changedNoteId || activeCardId === changedNoteId) {
+          syncNonFocusedNoteFields();
+          return;
+        }
+      }
+    }
+
+    const workspace = document.getElementById("workspace");
+    const container = document.getElementById("notes-container");
+    const emptyState = document.getElementById("empty-state");
+    const emptyMsg = document.getElementById("empty-message");
+    const noteCount = document.getElementById("note-count");
+    const arrangeBtn = document.getElementById("arrange-board-btn");
+
+    const isBoard = settings.viewMode === "board";
+    workspace.classList.toggle("view-board", isBoard);
+    workspace.classList.toggle("view-grid", !isBoard);
+    document.getElementById("view-grid-btn").classList.toggle("active", !isBoard);
+    document.getElementById("view-board-btn").classList.toggle("active", isBoard);
+    arrangeBtn.classList.toggle("hidden", !isBoard);
+
+    const notes = getFilteredNotes();
+    noteCount.textContent = `${notes.length}개`;
+
+    container.innerHTML = "";
+
+    if (notes.length === 0) {
+      emptyState.classList.remove("hidden");
+      const hasFilter = ui.search || ui.colorFilter !== "all" || ui.pinnedOnly;
+      emptyMsg.textContent = hasFilter ? "조건에 맞는 포스트잇이 없습니다." : "아직 포스트잇이 없습니다.";
+      container.style.minHeight = "";
+      container.style.minWidth = "";
+      return;
+    }
+
+    emptyState.classList.add("hidden");
+
+    let maxBottom = 600;
+    let maxRight = 800;
+
+    for (const note of notes) {
+      const card = createNoteCard(note, { isBoard, ownerDoc: document });
+      if (isBoard) {
+        card.style.left = `${note.x || 28}px`;
+        card.style.top = `${note.y || 28}px`;
+        card.style.width = `${note.w || 276}px`;
+        card.style.height = `${note.h || 244}px`;
+        card.style.zIndex = String(note.z || 1);
+        maxBottom = Math.max(maxBottom, (note.y || 28) + (note.h || 244) + 120);
+        maxRight = Math.max(maxRight, (note.x || 28) + (note.w || 276) + 80);
+      }
+      container.appendChild(card);
+    }
+
+    if (isBoard) {
+      container.style.minHeight = `${maxBottom}px`;
+      container.style.minWidth = `${maxRight}px`;
+    } else {
+      container.style.minHeight = "";
+      container.style.minWidth = "";
+    }
+  }
+
+  function syncNonFocusedNoteFields() {
+    const cards = document.querySelectorAll(".note-card[data-id]");
+    const activeEl = document.activeElement;
+    cards.forEach((card) => {
+      const note = state.notes[card.dataset.id];
+      if (!note || note.deleted) return;
+      card.dataset.color = note.color;
+      const titleEl = card.querySelector(".note-title");
+      const bodyEl = card.querySelector(".note-body");
+      if (titleEl && titleEl !== activeEl && titleEl.value !== note.title) {
+        titleEl.value = note.title;
+      }
+      if (bodyEl && bodyEl !== activeEl && bodyEl.value !== note.body) {
+        bodyEl.value = note.body;
+        autoResizeTextarea(bodyEl);
+      }
+      updateNoteFooterTimestamp(note.id);
+    });
+  }
+
+  function updateNoteFooterTimestamp(noteId) {
+    const note = state.notes[noteId];
+    if (!note) return;
+    const targets = [
+      ...document.querySelectorAll(`.note-card[data-id="${noteId}"] .note-time`),
+      ...(ui.activePip && ui.activePip.win && !ui.activePip.win.closed
+        ? Array.from(ui.activePip.win.document.querySelectorAll(`.note-card[data-id="${noteId}"] .note-time`))
+        : [])
+    ];
+    const label = formatRelativeTime(note.updatedAt);
+    targets.forEach((el) => {
+      el.textContent = label;
+    });
+  }
+
+  function autoResizeTextarea(el) {
+    if (!el) return;
+    // Only auto-grow in grid mode; board and single-widget modes flex-fill their card
+    if (el.closest(".view-board") || el.closest(".widget-single-wrap")) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.max(84, el.scrollHeight)}px`;
+  }
+
+  function createNoteCard(note, { isBoard = false, isWidget = false, isPip = false, showSyncDot = false, ownerDoc = document } = {}) {
+    const card = ownerDoc.createElement("article");
+    card.className = "note-card";
+    card.dataset.id = note.id;
+    card.dataset.color = note.color || "yellow";
+
+    // Header
+    const header = ownerDoc.createElement("div");
+    header.className = "note-header";
+
+    const headerLeft = ownerDoc.createElement("div");
+    headerLeft.className = "note-header-left";
+
+    // Pin toggle
+    const pinBtn = ownerDoc.createElement("button");
+    pinBtn.type = "button";
+    pinBtn.className = `note-tool-btn${note.pinned ? " active" : ""}`;
+    pinBtn.title = note.pinned ? "고정 해제" : "상단/위젯에 고정";
+    pinBtn.textContent = "📌";
+    pinBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      updateNote(note.id, { pinned: !note.pinned }, { rerender: true, debounceMs: 300 });
+    });
+
+    // Color picker
+    const colorWrap = ownerDoc.createElement("div");
+    colorWrap.className = "color-picker-wrap";
+
+    const colorBtn = ownerDoc.createElement("button");
+    colorBtn.type = "button";
+    colorBtn.className = "note-tool-btn";
+    colorBtn.title = "포스트잇 색상 변경";
+    colorBtn.textContent = "🎨";
+
+    const popover = ownerDoc.createElement("div");
+    popover.className = "color-popover hidden";
+    for (const c of COLORS) {
+      const sw = ownerDoc.createElement("button");
+      sw.type = "button";
+      sw.className = `color-swatch${note.color === c ? " selected" : ""}`;
+      sw.dataset.color = c;
+      sw.title = COLOR_LABELS[c];
+      sw.setAttribute("aria-label", COLOR_LABELS[c]);
+      sw.addEventListener("click", (e) => {
+        e.stopPropagation();
+        popover.classList.add("hidden");
+        updateNote(note.id, { color: c }, { rerender: true, debounceMs: 250 });
+      });
+      popover.appendChild(sw);
+    }
+
+    colorBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      // Close other open popovers
+      ownerDoc.querySelectorAll(".color-popover:not(.hidden)").forEach((p) => {
+        if (p !== popover) p.classList.add("hidden");
+      });
+      popover.classList.toggle("hidden");
+    });
+
+    colorWrap.append(colorBtn, popover);
+
+    // Checklist add button
+    const checkBtn = ownerDoc.createElement("button");
+    checkBtn.type = "button";
+    checkBtn.className = "note-tool-btn";
+    checkBtn.title = "체크리스트 항목 추가";
+    checkBtn.textContent = "☑";
+    checkBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      addChecklistItem(note.id, ownerDoc);
+    });
+
+    headerLeft.append(pinBtn, colorWrap, checkBtn);
+
+    const headerRight = ownerDoc.createElement("div");
+    headerRight.className = "note-header-right";
+
+    if (!isWidget && !isPip) {
+      // Pop-out Floating Post-it Widget button
+      const popBtn = ownerDoc.createElement("button");
+      popBtn.type = "button";
+      popBtn.className = "note-tool-btn";
+      popBtn.title = "바탕화면 플로팅 포스트잇 위젯으로 띄우기";
+      popBtn.textContent = "⧉";
+      popBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openFloatingWidget(note.id);
+      });
+
+      // Duplicate button
+      const dupBtn = ownerDoc.createElement("button");
+      dupBtn.type = "button";
+      dupBtn.className = "note-tool-btn";
+      dupBtn.title = "복제";
+      dupBtn.textContent = "❐";
+      dupBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        duplicateNote(note.id);
+      });
+
+      // Delete button
+      const delBtn = ownerDoc.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "note-tool-btn danger";
+      delBtn.title = "삭제";
+      delBtn.textContent = "✕";
+      delBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        deleteNote(note.id);
+      });
+
+      headerRight.append(popBtn, dupBtn, delBtn);
+    } else if (isPip) {
+      const openFullBtn = ownerDoc.createElement("button");
+      openFullBtn.type = "button";
+      openFullBtn.className = "note-tool-btn";
+      openFullBtn.title = "전체 메모장 창으로 이동";
+      openFullBtn.textContent = "↗";
+      openFullBtn.addEventListener("click", () => {
+        window.focus();
+      });
+      headerRight.append(openFullBtn);
+    } else if (isWidget) {
+      if (showSyncDot) {
+        const syncDot = ownerDoc.createElement("span");
+        syncDot.id = "widget-sync-dot";
+        syncDot.className = "sync-dot";
+        syncDot.dataset.state = ui.syncStatus;
+        syncDot.style.marginRight = "6px";
+        headerRight.append(syncDot);
+      }
+
+      const openMain = ownerDoc.createElement("button");
+      openMain.type = "button";
+      openMain.className = "note-tool-btn";
+      openMain.title = "전체 보드 열기";
+      openMain.textContent = "↗";
+      openMain.addEventListener("click", () => {
+        window.open("index.html", "_blank");
+      });
+      headerRight.append(openMain);
+    }
+
+    header.append(headerLeft, headerRight);
+
+    // Content area
+    const content = ownerDoc.createElement("div");
+    content.className = "note-content";
+
+    const titleInput = ownerDoc.createElement("input");
+    titleInput.type = "text";
+    titleInput.className = "note-title";
+    titleInput.placeholder = "제목 (선택)";
+    titleInput.value = note.title || "";
+    titleInput.setAttribute("aria-label", "메모 제목");
+    titleInput.addEventListener("input", () => {
+      updateNote(note.id, { title: titleInput.value }, { rerender: false });
+    });
+
+    const bodyInput = ownerDoc.createElement("textarea");
+    bodyInput.className = "note-body";
+    bodyInput.placeholder = "여기에 메모를 적어보세요...";
+    bodyInput.value = note.body || "";
+    bodyInput.setAttribute("aria-label", "메모 내용");
+    bodyInput.addEventListener("input", () => {
+      autoResizeTextarea(bodyInput);
+      updateNote(note.id, { body: bodyInput.value }, { rerender: false });
+    });
+
+    content.append(titleInput, bodyInput);
+
+    // Checklist section (rendered if note has items)
+    if (Array.isArray(note.items) && note.items.length > 0) {
+      const listWrap = ownerDoc.createElement("div");
+      listWrap.className = "note-checklist";
+
+      note.items.forEach((item, index) => {
+        const row = ownerDoc.createElement("div");
+        row.className = `check-row${item.done ? " done" : ""}`;
+
+        const cb = ownerDoc.createElement("input");
+        cb.type = "checkbox";
+        cb.checked = Boolean(item.done);
+        cb.setAttribute("aria-label", "완료 표시");
+        cb.addEventListener("change", () => {
+          const cur = state.notes[note.id];
+          if (!cur || !cur.items[index]) return;
+          cur.items[index].done = cb.checked;
+          row.classList.toggle("done", cb.checked);
+          const badge = card.querySelector(".note-badge");
+          if (badge) {
+            const doneCount = cur.items.filter((i) => i.done).length;
+            badge.textContent = `${doneCount}/${cur.items.length}`;
+          }
+          updateNote(note.id, { items: cur.items }, { rerender: false, debounceMs: 300 });
+        });
+
+        const textInput = ownerDoc.createElement("input");
+        textInput.type = "text";
+        textInput.className = "check-text";
+        textInput.placeholder = "할 일 입력...";
+        textInput.value = item.text || "";
+        textInput.dataset.itemId = item.id;
+        textInput.addEventListener("input", () => {
+          const cur = state.notes[note.id];
+          if (!cur || !cur.items[index]) return;
+          cur.items[index].text = textInput.value;
+          updateNote(note.id, { items: cur.items }, { rerender: false });
+        });
+        textInput.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" && !e.isComposing) {
+            e.preventDefault();
+            addChecklistItem(note.id, ownerDoc, index + 1);
+          } else if (e.key === "Backspace" && textInput.value === "") {
+            e.preventDefault();
+            removeChecklistItem(note.id, index, ownerDoc);
+          }
+        });
+
+        const delItemBtn = ownerDoc.createElement("button");
+        delItemBtn.type = "button";
+        delItemBtn.className = "check-del";
+        delItemBtn.title = "항목 삭제";
+        delItemBtn.textContent = "×";
+        delItemBtn.addEventListener("click", () => {
+          removeChecklistItem(note.id, index, ownerDoc);
+        });
+
+        row.append(cb, textInput, delItemBtn);
+        listWrap.appendChild(row);
+      });
+
+      const addMoreBtn = ownerDoc.createElement("button");
+      addMoreBtn.type = "button";
+      addMoreBtn.className = "add-check-btn";
+      addMoreBtn.textContent = "+ 항목 추가";
+      addMoreBtn.addEventListener("click", () => {
+        addChecklistItem(note.id, ownerDoc);
+      });
+      listWrap.appendChild(addMoreBtn);
+
+      content.appendChild(listWrap);
+    }
+
+    // Footer
+    const footer = ownerDoc.createElement("div");
+    footer.className = "note-footer";
+    const timeEl = ownerDoc.createElement("span");
+    timeEl.className = "note-time";
+    timeEl.textContent = formatRelativeTime(note.updatedAt);
+
+    const badgeEl = ownerDoc.createElement("span");
+    badgeEl.className = "note-badge";
+    if (note.items && note.items.length > 0) {
+      const doneCount = note.items.filter((i) => i.done).length;
+      badgeEl.textContent = `${doneCount}/${note.items.length}`;
+    } else if (note.pinned) {
+      badgeEl.textContent = "고정됨";
+    }
+    footer.append(timeEl, badgeEl);
+
+    card.append(header, content, footer);
+
+    // Resize handle & drag support in Freeboard mode
+    if (isBoard) {
+      const resizeHandle = ownerDoc.createElement("div");
+      resizeHandle.className = "note-resize-handle";
+      resizeHandle.title = "크기 조절";
+      card.appendChild(resizeHandle);
+      attachBoardDragAndResize(card, header, resizeHandle, note.id);
+    }
+
+    // Auto-size textarea in grid mode after attachment
+    if (!isBoard && !isWidget && !isPip) {
+      requestAnimationFrame(() => autoResizeTextarea(bodyInput));
+    }
+
+    return card;
+  }
+
+  function addChecklistItem(noteId, ownerDoc = document, insertIndex = null) {
+    const note = state.notes[noteId];
+    if (!note) return;
+    if (!Array.isArray(note.items)) note.items = [];
+    const newItem = { id: randomId("c"), text: "", done: false };
+    if (insertIndex !== null && insertIndex >= 0 && insertIndex <= note.items.length) {
+      note.items.splice(insertIndex, 0, newItem);
+    } else {
+      note.items.push(newItem);
+    }
+    updateNote(noteId, { items: note.items }, { rerender: true, debounceMs: 400 });
+    syncPipContent();
+
+    requestAnimationFrame(() => {
+      const targetDoc = ui.activePip && ownerDoc === ui.activePip.win.document ? ui.activePip.win.document : document;
+      const input = targetDoc.querySelector(`.check-text[data-item-id="${newItem.id}"]`);
+      if (input) input.focus();
+    });
+  }
+
+  function removeChecklistItem(noteId, index, ownerDoc = document) {
+    const note = state.notes[noteId];
+    if (!note || !Array.isArray(note.items)) return;
+    note.items.splice(index, 1);
+    updateNote(noteId, { items: note.items }, { rerender: true, debounceMs: 400 });
+    syncPipContent();
+
+    if (note.items.length > 0) {
+      const prevIdx = Math.max(0, index - 1);
+      const targetId = note.items[prevIdx].id;
+      requestAnimationFrame(() => {
+        const targetDoc = ui.activePip && ownerDoc === ui.activePip.win.document ? ui.activePip.win.document : document;
+        const input = targetDoc.querySelector(`.check-text[data-item-id="${targetId}"]`);
+        if (input) input.focus();
+      });
+    }
+  }
+
+  // ===== Freeboard Drag & Resize (Pointer Events) =====
+  function attachBoardDragAndResize(card, header, resizeHandle, noteId) {
+    const bringToFront = () => {
+      const note = state.notes[noteId];
+      if (!note) return;
+      const nextZ = getMaxZ() + 1;
+      if ((note.z || 1) < nextZ) {
+        note.z = nextZ;
+        card.style.zIndex = String(nextZ);
+      }
+    };
+
+    card.addEventListener("pointerdown", () => {
+      bringToFront();
+    });
+
+    header.addEventListener("pointerdown", (e) => {
+      if (e.target.closest("button") || e.target.closest(".color-popover")) return;
+      e.preventDefault();
+      bringToFront();
+
+      const note = state.notes[noteId];
+      if (!note) return;
+
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const origX = note.x || 28;
+      const origY = note.y || 28;
+      let moved = false;
+
+      card.classList.add("is-dragging");
+      header.setPointerCapture(e.pointerId);
+
+      const onMove = (ev) => {
+        const dx = ev.clientX - startX;
+        const dy = ev.clientY - startY;
+        if (Math.abs(dx) > 2 || Math.abs(dy) > 2) moved = true;
+        const nx = Math.max(12, Math.round(origX + dx));
+        const ny = Math.max(12, Math.round(origY + dy));
+        card.style.left = `${nx}px`;
+        card.style.top = `${ny}px`;
+        note.x = nx;
+        note.y = ny;
+      };
+
+      const onUp = () => {
+        card.classList.remove("is-dragging");
+        header.removeEventListener("pointermove", onMove);
+        header.removeEventListener("pointerup", onUp);
+        header.removeEventListener("pointercancel", onUp);
+        if (moved) {
+          updateNote(noteId, { x: note.x, y: note.y, z: note.z }, { rerender: false, debounceMs: 500 });
+          expandBoardBounds(note);
+        }
+      };
+
+      header.addEventListener("pointermove", onMove);
+      header.addEventListener("pointerup", onUp);
+      header.addEventListener("pointercancel", onUp);
+    });
+
+    resizeHandle.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      bringToFront();
+
+      const note = state.notes[noteId];
+      if (!note) return;
+
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const origW = note.w || card.offsetWidth || 276;
+      const origH = note.h || card.offsetHeight || 244;
+
+      resizeHandle.setPointerCapture(e.pointerId);
+
+      const onMove = (ev) => {
+        const nw = Math.max(220, Math.round(origW + (ev.clientX - startX)));
+        const nh = Math.max(190, Math.round(origH + (ev.clientY - startY)));
+        card.style.width = `${nw}px`;
+        card.style.height = `${nh}px`;
+        note.w = nw;
+        note.h = nh;
+      };
+
+      const onUp = () => {
+        resizeHandle.removeEventListener("pointermove", onMove);
+        resizeHandle.removeEventListener("pointerup", onUp);
+        resizeHandle.removeEventListener("pointercancel", onUp);
+        updateNote(noteId, { w: note.w, h: note.h }, { rerender: false, debounceMs: 500 });
+        expandBoardBounds(note);
+      };
+
+      resizeHandle.addEventListener("pointermove", onMove);
+      resizeHandle.addEventListener("pointerup", onUp);
+      resizeHandle.addEventListener("pointercancel", onUp);
+    });
+  }
+
+  function expandBoardBounds(note) {
+    const container = document.getElementById("notes-container");
+    if (!container) return;
+    const neededH = (note.y || 28) + (note.h || 244) + 120;
+    const neededW = (note.x || 28) + (note.w || 276) + 80;
+    const curH = parseInt(container.style.minHeight || "0", 10);
+    const curW = parseInt(container.style.minWidth || "0", 10);
+    if (neededH > curH) container.style.minHeight = `${neededH}px`;
+    if (neededW > curW) container.style.minWidth = `${neededW}px`;
+  }
+
+  // ===== Standalone Widget Mode (?widget=<id> or ?widget=pinned) =====
+  function renderWidgetMode() {
+    document.getElementById("app-shell").classList.add("hidden");
+    const widgetShell = document.getElementById("widget-shell");
+    const container = document.getElementById("widget-content");
+    widgetShell.classList.remove("hidden");
+    container.innerHTML = "";
+
+    const mode = ui.widgetMode;
+    if (mode === "pinned") {
+      const bar = document.createElement("div");
+      bar.className = "widget-pinned-bar";
+
+      const title = document.createElement("div");
+      title.className = "widget-pinned-title";
+      const dot = document.createElement("span");
+      dot.id = "widget-sync-dot";
+      dot.className = "sync-dot";
+      dot.dataset.state = ui.syncStatus;
+      const text = document.createElement("span");
+      text.textContent = "포스트잇 위젯";
+      title.append(dot, text);
+
+      const actions = document.createElement("div");
+      actions.className = "action-row";
+
+      const addBtn = document.createElement("button");
+      addBtn.type = "button";
+      addBtn.className = "btn btn-primary btn-sm";
+      addBtn.textContent = "+ 새 메모";
+      addBtn.addEventListener("click", () => {
+        createNote({ pinned: true });
+      });
+
+      const fullBtn = document.createElement("button");
+      fullBtn.type = "button";
+      fullBtn.className = "btn btn-soft btn-sm";
+      fullBtn.textContent = "전체";
+      fullBtn.addEventListener("click", () => {
+        window.open("index.html", "_blank");
+      });
+
+      actions.append(addBtn, fullBtn);
+      bar.append(title, actions);
+      container.appendChild(bar);
+
+      const list = document.createElement("div");
+      list.className = "widget-pinned-list";
+
+      const allActive = getActiveNotes().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+      const pinned = allActive.filter((n) => n.pinned);
+      const displayNotes = pinned.length > 0 ? pinned : allActive.slice(0, 6);
+
+      if (displayNotes.length === 0) {
+        const empty = document.createElement("p");
+        empty.className = "help-text";
+        empty.style.textAlign = "center";
+        empty.style.padding = "24px";
+        empty.textContent = "표시할 포스트잇이 없습니다. '+ 새 메모'를 눌러 작성해 보세요.";
+        list.appendChild(empty);
+      } else {
+        for (const n of displayNotes) {
+          list.appendChild(createNoteCard(n, { isWidget: true, ownerDoc: document }));
+        }
+      }
+      container.appendChild(list);
+      return;
+    }
+
+    // Single Note Widget (?widget=<noteId>)
+    const note = state.notes[mode];
+    const wrap = document.createElement("div");
+    wrap.className = "widget-single-wrap";
+
+    if (note && !note.deleted) {
+      document.title = note.title ? `${note.title} — 포스트잇` : "포스트잇 위젯";
+      wrap.appendChild(createNoteCard(note, { isWidget: true, showSyncDot: true, ownerDoc: document }));
+    } else {
+      const fallback = document.createElement("div");
+      fallback.className = "empty-state";
+      fallback.innerHTML = `<p class="empty-message">해당 포스트잇을 찾을 수 없거나 동기화를 기다리는 중입니다.</p>`;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-primary";
+      btn.textContent = "전체 포스트잇 보드 열기";
+      btn.addEventListener("click", () => {
+        window.location.href = "index.html";
+      });
+      fallback.appendChild(btn);
+      wrap.appendChild(fallback);
+    }
+
+    container.appendChild(wrap);
+  }
+
+  // ===== Document Picture-in-Picture Floating Post-it (Always-on-Top!) =====
+  async function openFloatingWidget(noteId) {
+    let targetId = noteId;
+    if (!targetId) {
+      const notes = getFilteredNotes();
+      if (notes.length > 0) {
+        targetId = notes[0].id;
+      } else {
+        targetId = createNote({ pinned: true }).id;
+      }
+    }
+
+    const note = state.notes[targetId];
+    if (!note || note.deleted) return;
+
+    // 1. Prefer Document Picture-in-Picture API (Chrome / Edge on Mac & Windows -> true always-on-top!)
+    if ("documentPictureInPicture" in window) {
+      try {
+        closePipWindow();
+        const pipWin = await window.documentPictureInPicture.requestWindow({
+          width: 320,
+          height: 340
+        });
+
+        // Copy styles into PiP window so it renders identically and instantaneously
+        const styleEl = pipWin.document.createElement("style");
+        let cssText = "";
+        for (const sheet of Array.from(document.styleSheets)) {
+          try {
+            for (const rule of Array.from(sheet.cssRules)) {
+              cssText += rule.cssText + "\n";
+            }
+          } catch {
+            // Skip unreadable sheets
+          }
+        }
+        styleEl.textContent = cssText + "\nbody { margin: 0; overflow: hidden; }";
+        pipWin.document.head.appendChild(styleEl);
+        pipWin.document.title = note.title ? `${note.title} — 포스트잇` : "포스트잇 위젯";
+        pipWin.document.documentElement.dataset.theme = getEffectiveTheme();
+
+        const wrap = pipWin.document.createElement("div");
+        wrap.className = "widget-single-wrap";
+        wrap.id = "pip-root";
+        pipWin.document.body.appendChild(wrap);
+
+        ui.activePip = { win: pipWin, noteId: targetId };
+        renderPipBody();
+
+        pipWin.addEventListener("pagehide", () => {
+          ui.activePip = null;
+        });
+
+        // Close color popovers when clicking outside in PiP
+        pipWin.document.addEventListener("click", () => {
+          pipWin.document.querySelectorAll(".color-popover:not(.hidden)").forEach((p) => p.classList.add("hidden"));
+        });
+
+        showToast("항상 위 플로팅 포스트잇 위젯이 열렸습니다.");
+        return;
+      } catch {
+        // Fall through to popup window fallback
+      }
+    }
+
+    // 2. Fallback: clean compact popup window (?widget=<id>)
+    const widgetUrl = `${getBasePageUrl()}?widget=${encodeURIComponent(targetId)}`;
+    const popup = window.open(
+      widgetUrl,
+      `mymemo_widget_${targetId}`,
+      "width=340,height=370,menubar=no,toolbar=no,location=no,status=no,resizable=yes"
+    );
+    if (!popup) {
+      await copyText(widgetUrl);
+      showToast("팝업이 차단되었습니다. 위젯 주소를 복사했으니 새 창에서 열어주세요.");
+    }
+  }
+
+  function closePipWindow() {
+    if (ui.activePip && ui.activePip.win && !ui.activePip.win.closed) {
+      try {
+        ui.activePip.win.close();
+      } catch {
+        // Ignore
+      }
+    }
+    ui.activePip = null;
+  }
+
+  function renderPipBody() {
+    if (!ui.activePip || !ui.activePip.win || ui.activePip.win.closed) return;
+    const note = state.notes[ui.activePip.noteId];
+    const root = ui.activePip.win.document.getElementById("pip-root");
+    if (!root) return;
+    if (!note || note.deleted) {
+      closePipWindow();
+      return;
+    }
+    root.innerHTML = "";
+    root.appendChild(createNoteCard(note, { isPip: true, ownerDoc: ui.activePip.win.document }));
+  }
+
+  function syncPipContent() {
+    if (!ui.activePip || !ui.activePip.win || ui.activePip.win.closed) return;
+    const pipDoc = ui.activePip.win.document;
+    const note = state.notes[ui.activePip.noteId];
+    if (!note || note.deleted) {
+      closePipWindow();
+      return;
+    }
+
+    const active = pipDoc.activeElement;
+    const isTypingInPip = active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA");
+    if (!isTypingInPip) {
+      renderPipBody();
+      return;
+    }
+
+    // Sync only non-focused fields inside PiP
+    const card = pipDoc.querySelector(".note-card");
+    if (!card) return;
+    card.dataset.color = note.color;
+    const titleEl = card.querySelector(".note-title");
+    const bodyEl = card.querySelector(".note-body");
+    if (titleEl && titleEl !== active && titleEl.value !== note.title) titleEl.value = note.title;
+    if (bodyEl && bodyEl !== active && bodyEl.value !== note.body) bodyEl.value = note.body;
+  }
+
+  // ===== Modals & Clipboard & Toast =====
+  function openModal(id) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.classList.remove("hidden");
+    if (id === "sync-modal") updateSyncModalUI();
+    if (id === "widget-modal") updateWidgetModalUI();
+  }
+
+  function closeModal(id) {
+    const el = document.getElementById(id);
+    if (el) el.classList.add("hidden");
+  }
+
+  function updateSyncModalUI() {
+    const activePanel = document.getElementById("sync-active-panel");
+    const setupPanel = document.getElementById("sync-setup-panel");
+    const cryptoWarn = document.getElementById("crypto-warning");
+    const codeEl = document.getElementById("active-sync-code");
+    const lastTimeEl = document.getElementById("sync-last-time");
+    const badgeEl = document.getElementById("sync-modal-badge");
+    const shareBtn = document.getElementById("share-invite-btn");
+    const relayInput = document.getElementById("relay-url-input");
+
+    if (!activePanel) return;
+
+    cryptoWarn.classList.toggle("hidden", hasWebCrypto());
+    relayInput.value = settings.relayUrl || DEFAULT_RELAY;
+
+    if (settings.syncKey) {
+      activePanel.classList.remove("hidden");
+      setupPanel.classList.add("hidden");
+      codeEl.textContent = settings.syncKey;
+      lastTimeEl.textContent = ui.lastSyncAt ? `최근 동기화: ${formatRelativeTime(ui.lastSyncAt)}` : "";
+      shareBtn.classList.toggle("hidden", !navigator.share);
+
+      const statusMap = {
+        connected: "실시간 암호화 동기화 중",
+        syncing: "동기화 중...",
+        offline: "오프라인 (연결 시 자동 동기화)",
+        error: "릴레이 재연결 대기 중",
+        local: "연결 준비 중"
+      };
+      badgeEl.textContent = statusMap[ui.syncStatus] || "동기화 설정됨";
+    } else {
+      activePanel.classList.add("hidden");
+      setupPanel.classList.remove("hidden");
+    }
+  }
+
+  function updateWidgetModalUI() {
+    const urlInput = document.getElementById("widget-url-display");
+    const pipNote = document.getElementById("pip-support-note");
+    const installBtn = document.getElementById("install-pwa-btn");
+
+    const roomPart = settings.syncKey ? `#room=${encodeURIComponent(settings.syncKey)}` : "";
+    const widgetUrl = `${getBasePageUrl()}?widget=pinned${roomPart}`;
+    if (urlInput) urlInput.value = widgetUrl;
+
+    if (pipNote) {
+      if ("documentPictureInPicture" in window) {
+        pipNote.textContent = "✨ 현재 브라우저는 '항상 위 플로팅 포스트잇(Document PiP)'을 지원합니다! 다른 앱 위에도 포스트잇이 계속 떠 있습니다.";
+      } else {
+        pipNote.textContent = "현재 브라우저에서는 깔끔한 미니 팝업 창 또는 전용 위젯 주소로 열립니다. (항상 위 고정은 Chrome·Edge 데스크톱에서 지원)";
+      }
+    }
+
+    if (installBtn) {
+      installBtn.classList.toggle("hidden", !ui.deferredInstallPrompt);
+    }
+
+    // Auto-select current OS tab
+    const ua = navigator.userAgent || "";
+    let os = "mac";
+    if (/Android/i.test(ua)) os = "android";
+    else if (/iPhone|iPad|iPod/i.test(ua)) os = "ios";
+    else if (/Windows/i.test(ua)) os = "win";
+    selectOsTab(os);
+  }
+
+  function selectOsTab(os) {
+    document.querySelectorAll(".os-tab").forEach((tab) => {
+      const active = tab.dataset.os === os;
+      tab.classList.toggle("active", active);
+      tab.setAttribute("aria-selected", String(active));
+    });
+    ["mac", "win", "ios", "android"].forEach((key) => {
+      const panel = document.getElementById(`os-panel-${key}`);
+      if (panel) panel.classList.toggle("hidden", key !== os);
+    });
+  }
+
+  async function copyText(text) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {
+      // Fallback below
+    }
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try {
+      ok = document.execCommand("copy");
+    } catch {
+      ok = false;
+    }
+    ta.remove();
+    return ok;
+  }
+
+  function showToast(message, { actionLabel = null, onAction = null, duration = 3600 } = {}) {
+    const container = document.getElementById("toast-container");
+    if (!container) return;
+
+    const toast = document.createElement("div");
+    toast.className = "toast";
+
+    const textSpan = document.createElement("span");
+    textSpan.textContent = message;
+    toast.appendChild(textSpan);
+
+    if (actionLabel && typeof onAction === "function") {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "toast-action";
+      btn.textContent = actionLabel;
+      btn.addEventListener("click", () => {
+        onAction();
+        toast.remove();
+      });
+      toast.appendChild(btn);
+    }
+
+    container.appendChild(toast);
+    setTimeout(() => {
+      toast.remove();
+    }, duration);
+  }
+
+  // ===== Event Bindings =====
+  function bindEvents() {
+    // Close color popovers when clicking anywhere outside
+    document.addEventListener("click", () => {
+      document.querySelectorAll(".color-popover:not(.hidden)").forEach((p) => p.classList.add("hidden"));
+    });
+
+    // Keyboard shortcuts
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        ["sync-modal", "widget-modal", "snapshot-modal"].forEach(closeModal);
+      }
+    });
+
+    // Modal close buttons & backdrop click
+    document.querySelectorAll("[data-close-modal]").forEach((btn) => {
+      btn.addEventListener("click", () => closeModal(btn.dataset.closeModal));
+    });
+    document.querySelectorAll(".modal-backdrop").forEach((backdrop) => {
+      backdrop.addEventListener("click", (e) => {
+        if (e.target === backdrop) backdrop.classList.add("hidden");
+      });
+    });
+
+    // Header actions
+    document.getElementById("new-note-btn").addEventListener("click", () => createNote());
+    document.getElementById("mobile-fab").addEventListener("click", () => createNote());
+    document.getElementById("empty-add-btn").addEventListener("click", () => {
+      ui.search = "";
+      ui.colorFilter = "all";
+      ui.pinnedOnly = false;
+      document.getElementById("search-input").value = "";
+      document.getElementById("search-clear").classList.add("hidden");
+      updateFilterButtonsUI();
+      createNote();
+    });
+
+    document.getElementById("theme-toggle-btn").addEventListener("click", toggleTheme);
+    document.getElementById("sync-status-btn").addEventListener("click", () => openModal("sync-modal"));
+    document.getElementById("widget-guide-btn").addEventListener("click", () => openModal("widget-modal"));
+
+    // View mode toggle
+    document.getElementById("view-grid-btn").addEventListener("click", () => {
+      settings.viewMode = "grid";
+      saveSettings();
+      renderAll();
+    });
+    document.getElementById("view-board-btn").addEventListener("click", () => {
+      settings.viewMode = "board";
+      saveSettings();
+      renderAll();
+    });
+    document.getElementById("arrange-board-btn").addEventListener("click", arrangeBoardNotes);
+
+    // Search
+    const searchInput = document.getElementById("search-input");
+    const searchClear = document.getElementById("search-clear");
+    searchInput.addEventListener("input", () => {
+      ui.search = searchInput.value;
+      searchClear.classList.toggle("hidden", !ui.search);
+      renderAll();
+    });
+    searchClear.addEventListener("click", () => {
+      ui.search = "";
+      searchInput.value = "";
+      searchClear.classList.add("hidden");
+      renderAll();
+      searchInput.focus();
+    });
+
+    // Filters
+    document.getElementById("color-filters").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-color]");
+      if (!btn) return;
+      ui.colorFilter = btn.dataset.color;
+      updateFilterButtonsUI();
+      renderAll();
+    });
+
+    document.getElementById("pin-filter-btn").addEventListener("click", () => {
+      ui.pinnedOnly = !ui.pinnedOnly;
+      updateFilterButtonsUI();
+      renderAll();
+    });
+
+    // ===== Sync Modal Events =====
+    document.getElementById("create-room-btn").addEventListener("click", async () => {
+      if (!hasWebCrypto()) {
+        showToast("HTTPS 환경(예: GitHub Pages)에서 사용할 수 있습니다.");
+        return;
+      }
+      settings.syncKey = generateSyncCode();
+      saveSettings();
+      broadcastSettingsChange();
+      updateSyncModalUI();
+      showToast("새 동기화 코드를 만들었습니다!");
+      await refreshSyncConnection({ isNewJoin: true });
+    });
+
+    const joinRoom = async () => {
+      if (!hasWebCrypto()) {
+        showToast("HTTPS 환경(예: GitHub Pages)에서 사용할 수 있습니다.");
+        return;
+      }
+      const input = document.getElementById("join-code-input");
+      const code = normalizeSyncKey(input.value);
+      if (code.length < 6) {
+        showToast("동기화 코드를 6자 이상 입력해 주세요.");
+        input.focus();
+        return;
+      }
+      settings.syncKey = code;
+      input.value = "";
+      saveSettings();
+      broadcastSettingsChange();
+      updateSyncModalUI();
+      showToast("동기화 방에 연결했습니다.");
+      await refreshSyncConnection({ isNewJoin: true });
+    };
+
+    document.getElementById("join-room-btn").addEventListener("click", joinRoom);
+    document.getElementById("join-code-input").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") joinRoom();
+    });
+
+    document.getElementById("copy-code-btn").addEventListener("click", async () => {
+      if (!settings.syncKey) return;
+      await copyText(settings.syncKey);
+      showToast("동기화 코드를 복사했습니다.");
+    });
+
+    document.getElementById("copy-invite-btn").addEventListener("click", async () => {
+      if (!settings.syncKey) return;
+      const inviteUrl = `${getBasePageUrl()}#room=${encodeURIComponent(settings.syncKey)}`;
+      await copyText(inviteUrl);
+      showToast("초대 링크를 복사했습니다. 다른 기기에서 열어보세요!");
+    });
+
+    document.getElementById("share-invite-btn").addEventListener("click", async () => {
+      if (!settings.syncKey || !navigator.share) return;
+      const inviteUrl = `${getBasePageUrl()}#room=${encodeURIComponent(settings.syncKey)}`;
+      try {
+        await navigator.share({
+          title: "포스트잇 메모 동기화 링크",
+          text: `동기화 코드: ${settings.syncKey}`,
+          url: inviteUrl
+        });
+      } catch {
+        // User cancelled share
+      }
+    });
+
+    document.getElementById("sync-now-btn").addEventListener("click", async () => {
+      if (!syncCreds) {
+        await refreshSyncConnection();
+        return;
+      }
+      setSyncStatus("syncing");
+      await pollRelayMessages();
+      const ok = await pushFullSnapshot();
+      showToast(ok ? "모든 기기와 동기화를 완료했습니다." : "동기화 서버에 연결할 수 없습니다.");
+    });
+
+    document.getElementById("disconnect-sync-btn").addEventListener("click", () => {
+      settings.syncKey = "";
+      saveSettings();
+      dirtyNoteIds.clear();
+      saveDirtyIds();
+      closeEventSource();
+      syncCreds = null;
+      broadcastSettingsChange();
+      setSyncStatus("local");
+      showToast("동기화를 해제했습니다. 메모는 이 기기에 안전하게 남아 있습니다.");
+    });
+
+    // Offline Snapshot & JSON Export/Import
+    document.getElementById("copy-snapshot-btn").addEventListener("click", async () => {
+      const active = getActiveNotes();
+      if (active.length === 0) {
+        showToast("복사할 포스트잇이 없습니다.");
+        return;
+      }
+      try {
+        const encoded = await encodeSnapshotPayload(active);
+        const snapUrl = `${getBasePageUrl()}#snap=${encoded}`;
+        if (snapUrl.length > 30000) {
+          showToast("메모가 많아 링크가 깁니다. 'JSON 내보내기'를 권장합니다.");
+          return;
+        }
+        await copyText(snapUrl);
+        showToast(`포스트잇 ${active.length}개가 담긴 스냅샷 링크를 복사했습니다.`);
+      } catch {
+        showToast("스냅샷 링크 생성에 실패했습니다.");
+      }
+    });
+
+    document.getElementById("export-json-btn").addEventListener("click", () => {
+      const payload = {
+        app: "my-memo",
+        exportedAt: new Date().toISOString(),
+        notes: getActiveNotes()
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+      a.href = url;
+      a.download = `my-memo-backup-${stamp}.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast("JSON 백업 파일을 다운로드했습니다.");
+    });
+
+    document.getElementById("import-json-input").addEventListener("change", async (e) => {
+      const file = e.target.files && e.target.files[0];
+      e.target.value = "";
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const parsed = JSON.parse(text);
+        const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed.notes) ? parsed.notes : null;
+        if (!list) throw new Error("형식 오류");
+        const { addedCount, updatedCount } = mergeNotesList(list);
+        if (syncCreds) pushFullSnapshot();
+        showToast(`가져오기 완료: 새 메모 ${addedCount}개, 업데이트 ${updatedCount}개`);
+      } catch {
+        showToast("올바른 my-memo JSON 백업 파일이 아닙니다.");
+      }
+    });
+
+    document.getElementById("save-relay-btn").addEventListener("click", async () => {
+      const input = document.getElementById("relay-url-input");
+      settings.relayUrl = sanitizeRelayUrl(input.value);
+      input.value = settings.relayUrl;
+      saveSettings();
+      broadcastSettingsChange();
+      showToast(`릴레이 서버를 ${settings.relayUrl}로 저장했습니다.`);
+      if (settings.syncKey) {
+        await refreshSyncConnection();
+      }
+    });
+
+    // Snapshot Import Confirm
+    document.getElementById("confirm-snapshot-btn").addEventListener("click", () => {
+      if (Array.isArray(ui.pendingSnapshotNotes)) {
+        const { addedCount, updatedCount } = mergeNotesList(ui.pendingSnapshotNotes);
+        ui.pendingSnapshotNotes = null;
+        if (syncCreds) pushFullSnapshot();
+        showToast(`병합 완료: 새 메모 ${addedCount}개, 업데이트 ${updatedCount}개`);
+      }
+      closeModal("snapshot-modal");
+    });
+
+    // ===== Widget Modal Events =====
+    document.getElementById("launch-pip-btn").addEventListener("click", () => {
+      closeModal("widget-modal");
+      openFloatingWidget(null);
+    });
+
+    document.getElementById("open-pinned-widget-btn").addEventListener("click", () => {
+      const roomPart = settings.syncKey ? `#room=${encodeURIComponent(settings.syncKey)}` : "";
+      const url = `${getBasePageUrl()}?widget=pinned${roomPart}`;
+      window.open(url, "mymemo_pinned_widget", "width=340,height=520,menubar=no,toolbar=no,location=no,status=no,resizable=yes");
+      closeModal("widget-modal");
+    });
+
+    document.getElementById("copy-widget-url-btn").addEventListener("click", async () => {
+      const input = document.getElementById("widget-url-display");
+      if (!input || !input.value) return;
+      await copyText(input.value);
+      showToast("위젯 전용 주소를 복사했습니다.");
+    });
+
+    document.querySelectorAll(".os-tab").forEach((tab) => {
+      tab.addEventListener("click", () => selectOsTab(tab.dataset.os));
+    });
+
+    document.getElementById("install-pwa-btn").addEventListener("click", async () => {
+      if (!ui.deferredInstallPrompt) return;
+      ui.deferredInstallPrompt.prompt();
+      try {
+        await ui.deferredInstallPrompt.userChoice;
+      } catch {
+        // Ignore
+      }
+      ui.deferredInstallPrompt = null;
+      updateWidgetModalUI();
+    });
+
+    // Network & App Foreground Lifecycle (Critical for iOS Safari / Android Chrome!)
+    window.addEventListener("online", () => {
+      if (settings.syncKey) {
+        refreshSyncConnection();
+      }
+    });
+    window.addEventListener("offline", () => {
+      if (settings.syncKey) {
+        closeEventSource();
+        setSyncStatus("offline");
+      }
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && settings.syncKey && navigator.onLine) {
+        if (!syncCreds) {
+          refreshSyncConnection();
+        } else {
+          pollRelayMessages().finally(() => {
+            if (!eventSource || eventSource.readyState === EventSource.CLOSED) {
+              openRelayStream();
+            }
+            if (dirtyNoteIds.size > 0) flushDirtyNotes();
+          });
+        }
+      }
+    });
+
+    // PWA Install Prompt
+    window.addEventListener("beforeinstallprompt", (e) => {
+      e.preventDefault();
+      ui.deferredInstallPrompt = e;
+      updateWidgetModalUI();
+    });
+
+    // System theme change
+    if (window.matchMedia) {
+      window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+        if (settings.theme === "auto") applyTheme();
+      });
+    }
+
+    // Handle #room= or #snap= pasted while page is already open
+    window.addEventListener("hashchange", () => {
+      processIncomingUrlHash();
+    });
+
+    // Update relative timestamps every minute
+    setInterval(() => {
+      for (const note of getActiveNotes()) {
+        updateNoteFooterTimestamp(note.id);
+      }
+    }, 60000);
+  }
+
+  function updateFilterButtonsUI() {
+    document.querySelectorAll("#color-filters [data-color]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.color === ui.colorFilter);
+    });
+    const pinBtn = document.getElementById("pin-filter-btn");
+    if (pinBtn) pinBtn.setAttribute("aria-pressed", String(ui.pinnedOnly));
+  }
+
+  // ===== Service Worker Registration =====
+  function registerServiceWorker() {
+    if ("serviceWorker" in navigator && (window.location.protocol === "https:" || window.location.hostname === "localhost")) {
+      navigator.serviceWorker.register("sw.js").catch(() => {});
+    }
+  }
+
+  // ===== Init =====
+  async function init() {
+    applyTheme();
+    initLocalBroadcast();
+    bindEvents();
+    renderAll();
+    registerServiceWorker();
+
+    await processIncomingUrlHash();
+    if (settings.syncKey && !syncCreds) {
+      await refreshSyncConnection();
+    }
+  }
+
+  init();
+})();

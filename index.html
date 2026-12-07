@@ -2,15 +2,298 @@
 <html lang="ko">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>my-memo</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#ffe566">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="포스트잇 메모">
+  <meta name="description" content="로그인 없이 Mac, Windows, iOS, Android와 실시간 동기화되는 포스트잇 위젯 메모장">
+  <title>포스트잇 메모 — 로그인 없는 멀티 기기 동기화</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" type="image/svg+xml" href="icon.svg">
+  <link rel="apple-touch-icon" href="icon.svg">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <main>
-    <h1>my-memo</h1>
-    <p id="status">준비되었습니다. 앱에서 만들 웹앱을 설명하면 AI가 이 파일들을 채웁니다.</p>
-  </main>
+  <!-- Full App Mode -->
+  <div id="app-shell" class="app-shell">
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand" aria-label="포스트잇 메모">
+          <img src="icon.svg" alt="" class="brand-icon" width="28" height="28">
+          <span class="brand-name">포스트잇 메모</span>
+        </div>
+        <button id="sync-status-btn" class="sync-pill" type="button" title="기기 간 동기화 설정">
+          <span class="sync-dot" id="sync-dot" aria-hidden="true"></span>
+          <span id="sync-label">로컬 저장</span>
+        </button>
+      </div>
+
+      <div class="topbar-center">
+        <div class="search-box">
+          <svg class="search-icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+            <path fill="currentColor" d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/>
+          </svg>
+          <input id="search-input" type="search" placeholder="메모 검색..." autocomplete="off" aria-label="메모 검색">
+          <button id="search-clear" class="icon-btn-xs hidden" type="button" aria-label="검색어 지우기">&times;</button>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <div class="segmented" role="group" aria-label="보기 방식">
+          <button id="view-grid-btn" class="seg-btn active" type="button" title="그리드 보기">그리드</button>
+          <button id="view-board-btn" class="seg-btn" type="button" title="자유 보드 보기 (드래그 배치)">자유 보드</button>
+        </div>
+
+        <button id="widget-guide-btn" class="btn btn-soft" type="button" title="바탕화면·홈 화면 포스트잇 위젯">
+          <span aria-hidden="true">⧉</span>
+          <span class="hide-sm">위젯</span>
+        </button>
+
+        <button id="theme-toggle-btn" class="icon-btn" type="button" title="테마 전환" aria-label="테마 전환">
+          <span id="theme-icon" aria-hidden="true">🌙</span>
+        </button>
+
+        <button id="new-note-btn" class="btn btn-primary" type="button">
+          <span aria-hidden="true">+</span>
+          <span class="hide-xs">새 포스트잇</span>
+        </button>
+      </div>
+    </header>
+
+    <section class="filterbar" aria-label="필터 및 빠른 도구">
+      <div class="color-filters" id="color-filters" role="group" aria-label="색상별 필터">
+        <button class="filter-chip active" data-color="all" type="button">전체</button>
+        <button class="color-dot-filter" data-color="yellow" type="button" title="노랑" aria-label="노랑 필터"></button>
+        <button class="color-dot-filter" data-color="pink" type="button" title="핑크" aria-label="핑크 필터"></button>
+        <button class="color-dot-filter" data-color="mint" type="button" title="민트" aria-label="민트 필터"></button>
+        <button class="color-dot-filter" data-color="sky" type="button" title="스카이" aria-label="스카이 필터"></button>
+        <button class="color-dot-filter" data-color="lavender" type="button" title="라벤더" aria-label="라벤더 필터"></button>
+        <button class="color-dot-filter" data-color="peach" type="button" title="피치" aria-label="피치 필터"></button>
+      </div>
+
+      <div class="filterbar-right">
+        <button id="pin-filter-btn" class="filter-chip" type="button" aria-pressed="false">
+          📌 고정됨만
+        </button>
+        <button id="arrange-board-btn" class="filter-chip hidden" type="button" title="겹친 포스트잇을 가지런히 정리">
+          정렬하기
+        </button>
+        <span id="note-count" class="note-count">0개</span>
+      </div>
+    </section>
+
+    <main id="workspace" class="workspace view-grid" aria-live="polite">
+      <div id="notes-container" class="notes-container"></div>
+      <div id="empty-state" class="empty-state hidden">
+        <div class="empty-postit" aria-hidden="true">
+          <div class="empty-postit-top"></div>
+          <p>여기에 첫 메모를<br>붙여보세요!</p>
+        </div>
+        <p id="empty-message" class="empty-message">아직 포스트잇이 없습니다.</p>
+        <button id="empty-add-btn" class="btn btn-primary" type="button">+ 새 포스트잇 만들기</button>
+      </div>
+    </main>
+
+    <!-- Mobile Floating Action Button -->
+    <button id="mobile-fab" class="mobile-fab" type="button" aria-label="새 포스트잇 추가">
+      <span aria-hidden="true">+</span>
+    </button>
+  </div>
+
+  <!-- Standalone Widget Mode (?widget=<id> or ?widget=pinned) -->
+  <div id="widget-shell" class="widget-shell hidden">
+    <div id="widget-content" class="widget-content"></div>
+  </div>
+
+  <!-- Sync Modal -->
+  <div id="sync-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="sync-modal-title">
+    <div class="modal">
+      <div class="modal-header">
+        <div>
+          <h2 id="sync-modal-title">로그인 없는 기기 동기화</h2>
+          <p class="modal-subtitle">Mac · Windows · iOS · Android 어디서나 같은 동기화 코드만 입력하면 실시간 동기화됩니다.</p>
+        </div>
+        <button class="icon-btn modal-close" data-close-modal="sync-modal" type="button" aria-label="닫기">&times;</button>
+      </div>
+
+      <div class="modal-body">
+        <div id="crypto-warning" class="alert-box alert-warn hidden">
+          현재 주소는 HTTPS 보안 연결이 아니어서 종단간 암호화(Web Crypto) 실시간 동기화를 사용할 수 없습니다. GitHub Pages(HTTPS)에서 열면 자동으로 활성화됩니다.
+        </div>
+
+        <!-- Active Room Panel -->
+        <div id="sync-active-panel" class="sync-card hidden">
+          <div class="sync-card-head">
+            <span class="badge badge-ok" id="sync-modal-badge">실시간 암호화 동기화 중</span>
+            <span class="sync-last-time" id="sync-last-time"></span>
+          </div>
+
+          <div class="code-display-wrap">
+            <span class="field-label">내 동기화 코드 (다른 기기에 입력)</span>
+            <div class="code-box">
+              <code id="active-sync-code">----</code>
+              <button id="copy-code-btn" class="btn btn-soft btn-sm" type="button">복사</button>
+            </div>
+          </div>
+
+          <div class="action-row">
+            <button id="copy-invite-btn" class="btn btn-primary" type="button">초대 링크 복사</button>
+            <button id="share-invite-btn" class="btn btn-soft hidden" type="button">다른 앱으로 공유</button>
+            <button id="sync-now-btn" class="btn btn-soft" type="button">지금 동기화</button>
+          </div>
+
+          <div class="sync-security-note">
+            🔒 모든 메모는 기기에서 <strong>AES-256-GCM</strong>으로 암호화되어 전송되며, 코드가 없으면 서버에서도 내용을 볼 수 없습니다.
+          </div>
+
+          <div class="sync-disconnect-row">
+            <button id="disconnect-sync-btn" class="btn-link danger" type="button">동기화 연결 해제 (로컬 전용으로 전환)</button>
+          </div>
+        </div>
+
+        <!-- Setup Room Panel -->
+        <div id="sync-setup-panel" class="sync-card">
+          <div class="setup-option">
+            <h3>1. 처음 설정하기</h3>
+            <p class="help-text">무작위 비밀 동기화 코드를 생성하고, 다른 기기에 코드나 링크를 넣으면 바로 연동됩니다.</p>
+            <button id="create-room-btn" class="btn btn-primary btn-full" type="button">새 동기화 코드 만들기</button>
+          </div>
+
+          <div class="divider"><span>또는</span></div>
+
+          <div class="setup-option">
+            <h3>2. 다른 기기의 동기화 코드 입력</h3>
+            <div class="input-row">
+              <input id="join-code-input" type="text" placeholder="예: K7M3-P9R2-X4N8-W6T5" autocomplete="off" spellcheck="false" aria-label="동기화 코드 입력">
+              <button id="join-room-btn" class="btn btn-soft" type="button">연결</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Offline / Universal Transfer -->
+        <div class="sync-card">
+          <h3>서버 없이 즉시 옮기기 · 백업</h3>
+          <p class="help-text">오래 켜두지 않은 기기로 옮기거나 영구 보관할 때 스냅샷 링크나 JSON 파일을 사용하세요.</p>
+          <div class="action-row wrap">
+            <button id="copy-snapshot-btn" class="btn btn-soft" type="button">스냅샷 링크 복사</button>
+            <button id="export-json-btn" class="btn btn-soft" type="button">JSON 내보내기</button>
+            <label class="btn btn-soft file-btn">
+              JSON 가져오기
+              <input id="import-json-input" type="file" accept="application/json,.json" hidden>
+            </label>
+          </div>
+        </div>
+
+        <!-- Advanced Relay Settings -->
+        <details class="advanced-box">
+          <summary>고급 설정 (동기화 릴레이 서버)</summary>
+          <div class="advanced-body">
+            <p class="help-text">기본값은 공개 무료 서버(<code>https://ntfy.sh</code>)입니다. 개인 ntfy 서버를 운영 중이면 주소를 바꿀 수 있습니다.</p>
+            <div class="input-row">
+              <input id="relay-url-input" type="url" placeholder="https://ntfy.sh" aria-label="릴레이 서버 주소">
+              <button id="save-relay-btn" class="btn btn-soft" type="button">저장</button>
+            </div>
+          </div>
+        </details>
+      </div>
+    </div>
+  </div>
+
+  <!-- Widget Guide Modal -->
+  <div id="widget-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="widget-modal-title">
+    <div class="modal">
+      <div class="modal-header">
+        <div>
+          <h2 id="widget-modal-title">포스트잇 위젯 사용하기</h2>
+          <p class="modal-subtitle">바탕화면이나 모바일 홈 화면에 포스트잇처럼 띄워두고 실시간 동기화하세요.</p>
+        </div>
+        <button class="icon-btn modal-close" data-close-modal="widget-modal" type="button" aria-label="닫기">&times;</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="sync-card">
+          <h3>빠른 실행</h3>
+          <div class="action-row wrap">
+            <button id="launch-pip-btn" class="btn btn-primary" type="button">⧉ 바탕화면 플로팅 포스트잇 띄우기</button>
+            <button id="open-pinned-widget-btn" class="btn btn-soft" type="button">📌 고정 메모 위젯 창 열기</button>
+            <button id="install-pwa-btn" class="btn btn-soft hidden" type="button">📲 앱으로 설치하기</button>
+          </div>
+          <p class="help-text" id="pip-support-note"></p>
+        </div>
+
+        <div class="sync-card">
+          <h3>전용 위젯 주소 (웹 위젯 / 바로가기용)</h3>
+          <p class="help-text">불필요한 메뉴 없이 포스트잇만 깔끔하게 표시되는 전용 주소입니다.</p>
+          <div class="input-row">
+            <input id="widget-url-display" type="text" readonly aria-label="위젯 URL">
+            <button id="copy-widget-url-btn" class="btn btn-soft" type="button">복사</button>
+          </div>
+        </div>
+
+        <div class="os-tabs" role="tablist" aria-label="운영체제별 위젯 안내">
+          <button class="os-tab active" data-os="mac" role="tab" aria-selected="true" type="button">Mac</button>
+          <button class="os-tab" data-os="win" role="tab" aria-selected="false" type="button">Windows</button>
+          <button class="os-tab" data-os="ios" role="tab" aria-selected="false" type="button">iOS · iPad</button>
+          <button class="os-tab" data-os="android" role="tab" aria-selected="false" type="button">Android</button>
+        </div>
+
+        <div class="os-panel" id="os-panel-mac">
+          <ol class="guide-list">
+            <li><strong>항상 위 플로팅 포스트잇:</strong> Chrome 또는 Edge에서 각 포스트잇 상단의 <code>⧉</code> 버튼을 누르면 다른 앱 위에도 항상 떠 있는 작은 포스트잇 창이 열립니다.</li>
+            <li><strong>Dock 웹앱으로 쓰기:</strong> Safari에서 <em>파일 → Dock에 추가</em>를 선택하면 독립된 포스트잇 앱처럼 실행할 수 있습니다.</li>
+            <li><strong>개별 포스트잇 팝업:</strong> Safari/Firefox에서는 <code>⧉</code> 버튼이 깔끔한 미니 팝업 창으로 열립니다.</li>
+          </ol>
+        </div>
+
+        <div class="os-panel hidden" id="os-panel-win">
+          <ol class="guide-list">
+            <li><strong>항상 위 플로팅 포스트잇:</strong> Chrome 또는 Edge에서 포스트잇의 <code>⧉</code> 버튼을 누르면 작업 창 위에 항상 고정되는 플로팅 포스트잇이 열립니다.</li>
+            <li><strong>바탕화면 앱 설치:</strong> 주소창 오른쪽의 <em>앱 설치(PWA)</em> 아이콘을 눌러 독립 창으로 고정해 두고 쓰세요.</li>
+            <li><strong>고정 위젯 창:</strong> 위젯 URL(<code>?widget=pinned</code>)을 Edge 사이드바나 작은 창으로 띄워두면 포스트잇 위젯처럼 활용됩니다.</li>
+          </ol>
+        </div>
+
+        <div class="os-panel hidden" id="os-panel-ios">
+          <ol class="guide-list">
+            <li><strong>홈 화면 포스트잇 앱:</strong> Safari 하단 <em>공유(↑) → 홈 화면에 추가</em>를 누르면 전체 화면 포스트잇 앱으로 설치됩니다.</li>
+            <li><strong>고정 메모 바로 열기:</strong> 위젯 URL(<code>?widget=pinned</code>)을 연 상태에서 <em>홈 화면에 추가</em>하면 아이콘을 누르자마자 고정 포스트잇만 바로 뜹니다.</li>
+            <li><strong>iPad 분할 화면(Slide Over):</strong> Safari 앱을 Slide Over로 띄워두면 다른 앱 옆에 포스트잇처럼 붙여두고 쓸 수 있습니다.</li>
+          </ol>
+        </div>
+
+        <div class="os-panel hidden" id="os-panel-android">
+          <ol class="guide-list">
+            <li><strong>홈 화면 앱 설치:</strong> Chrome 메뉴(⋮)에서 <em>홈 화면에 추가 / 앱 설치</em>를 선택하세요.</li>
+            <li><strong>홈 화면 라이브 포스트잇 위젯:</strong> Play 스토어의 무료 웹 위젯 앱(예: Web Widget 등)에 위의 <strong>위젯 주소</strong>를 넣으면 안드로이드 홈 화면에서 포스트잇을 바로 보고 수정할 수 있습니다.</li>
+            <li><strong>팝업 보기(갤럭시):</strong> 최근 앱 화면에서 팝업 보기로 띄워두면 화면 위 포스트잇처럼 사용할 수 있습니다.</li>
+          </ol>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Snapshot Import Modal -->
+  <div id="snapshot-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="snapshot-modal-title">
+    <div class="modal modal-sm">
+      <div class="modal-header">
+        <h2 id="snapshot-modal-title">스냅샷 메모 가져오기</h2>
+        <button class="icon-btn modal-close" data-close-modal="snapshot-modal" type="button" aria-label="닫기">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p id="snapshot-summary" class="help-text"></p>
+        <p class="help-text">기존 메모는 유지되며, 같은 메모는 더 최근에 수정된 내용으로 자동 병합됩니다.</p>
+        <div class="action-row end">
+          <button class="btn btn-soft modal-close" data-close-modal="snapshot-modal" type="button">취소</button>
+          <button id="confirm-snapshot-btn" class="btn btn-primary" type="button">병합하기</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notifications -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
   <script src="app.js"></script>
 </body>
 </html>
