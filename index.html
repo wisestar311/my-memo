@@ -45,6 +45,11 @@
           <button id="view-board-btn" class="seg-btn" type="button" title="자유 보드 보기 (드래그 배치)">자유 보드</button>
         </div>
 
+        <button id="back-to-widget-btn" class="btn btn-soft hidden" type="button" title="고정 메모 위젯 화면으로 돌아가기">
+          <span aria-hidden="true">📌</span>
+          <span class="hide-xs">위젯으로</span>
+        </button>
+
         <button id="widget-guide-btn" class="btn btn-soft" type="button" title="바탕화면·홈 화면 포스트잇 위젯">
           <span aria-hidden="true">⧉</span>
           <span class="hide-sm">위젯</span>
@@ -206,7 +211,7 @@
       <div class="modal-header">
         <div>
           <h2 id="widget-modal-title">포스트잇 위젯 사용하기</h2>
-          <p class="modal-subtitle">바탕화면이나 모바일 홈 화면에 포스트잇처럼 띄워두고 실시간 동기화하세요.</p>
+          <p class="modal-subtitle">앱으로 설치하면 아이콘을 누를 때 📌 고정한 메모만 작은 위젯 화면으로 바로 떠요. 전체 보드는 위젯의 <strong>전체 보드</strong> 버튼으로 들어가요.</p>
         </div>
         <button class="icon-btn modal-close" data-close-modal="widget-modal" type="button" aria-label="닫기">&times;</button>
       </div>
@@ -215,20 +220,11 @@
         <div class="sync-card">
           <h3>빠른 실행</h3>
           <div class="action-row wrap">
-            <button id="launch-pip-btn" class="btn btn-primary" type="button">⧉ 바탕화면 플로팅 포스트잇 띄우기</button>
-            <button id="open-pinned-widget-btn" class="btn btn-soft" type="button">📌 고정 메모 위젯 창 열기</button>
-            <button id="install-pwa-btn" class="btn btn-soft hidden" type="button">📲 앱으로 설치하기</button>
+            <button id="install-pwa-btn" class="btn btn-primary hidden" type="button">📲 앱으로 설치하기</button>
+            <button id="open-pinned-widget-btn" class="btn btn-soft" type="button">📌 위젯 창 열기</button>
+            <button id="launch-pip-btn" class="btn btn-soft" type="button">⧉ 항상 위에 띄우기</button>
           </div>
           <p class="help-text" id="pip-support-note"></p>
-        </div>
-
-        <div class="sync-card">
-          <h3>전용 위젯 주소 (웹 위젯 / 바로가기용)</h3>
-          <p class="help-text">불필요한 메뉴 없이 포스트잇만 깔끔하게 표시되는 전용 주소입니다.</p>
-          <div class="input-row">
-            <input id="widget-url-display" type="text" readonly aria-label="위젯 URL">
-            <button id="copy-widget-url-btn" class="btn btn-soft" type="button">복사</button>
-          </div>
         </div>
 
         <div class="os-tabs" role="tablist" aria-label="운영체제별 위젯 안내">
@@ -240,35 +236,50 @@
 
         <div class="os-panel" id="os-panel-mac">
           <ol class="guide-list">
-            <li><strong>항상 위 플로팅 포스트잇:</strong> Chrome 또는 Edge에서 각 포스트잇 상단의 <code>⧉</code> 버튼을 누르면 다른 앱 위에도 항상 떠 있는 작은 포스트잇 창이 열립니다.</li>
-            <li><strong>Dock 웹앱으로 쓰기:</strong> Safari에서 <em>파일 → Dock에 추가</em>를 선택하면 독립된 포스트잇 앱처럼 실행할 수 있습니다.</li>
-            <li><strong>개별 포스트잇 팝업:</strong> Safari/Firefox에서는 <code>⧉</code> 버튼이 깔끔한 미니 팝업 창으로 열립니다.</li>
+            <li>Chrome·Edge 주소창 오른쪽의 <strong>설치 아이콘</strong>(또는 메뉴 → <em>앱 설치</em>)을 누르세요.</li>
+            <li>설치한 앱(Dock·Launchpad)을 열면 <strong>위젯 창</strong>으로 열려요. 창 크기는 작게 줄여 두면 돼요.</li>
+            <li>위젯의 <strong>⧉ 항상 위에</strong>를 누르면 다른 앱 위에 계속 떠 있어요. (Safari는 <em>파일 → Dock에 추가</em>로 설치, 항상 위는 지원 안 함)</li>
           </ol>
         </div>
 
         <div class="os-panel hidden" id="os-panel-win">
           <ol class="guide-list">
-            <li><strong>항상 위 플로팅 포스트잇:</strong> Chrome 또는 Edge에서 포스트잇의 <code>⧉</code> 버튼을 누르면 작업 창 위에 항상 고정되는 플로팅 포스트잇이 열립니다.</li>
-            <li><strong>바탕화면 앱 설치:</strong> 주소창 오른쪽의 <em>앱 설치(PWA)</em> 아이콘을 눌러 독립 창으로 고정해 두고 쓰세요.</li>
-            <li><strong>고정 위젯 창:</strong> 위젯 URL(<code>?widget=pinned</code>)을 Edge 사이드바나 작은 창으로 띄워두면 포스트잇 위젯처럼 활용됩니다.</li>
+            <li>Chrome·Edge 주소창 오른쪽의 <strong>설치 아이콘</strong>(또는 메뉴 → <em>앱 설치</em>)을 누르세요.</li>
+            <li>바탕화면·시작 메뉴·작업 표시줄의 아이콘으로 열면 <strong>위젯 창</strong>으로 열려요.</li>
+            <li>위젯의 <strong>⧉ 항상 위에</strong>를 누르면 다른 창 위에 계속 떠 있어요.</li>
           </ol>
         </div>
 
         <div class="os-panel hidden" id="os-panel-ios">
           <ol class="guide-list">
-            <li><strong>홈 화면 포스트잇 앱:</strong> Safari 하단 <em>공유(↑) → 홈 화면에 추가</em>를 누르면 전체 화면 포스트잇 앱으로 설치됩니다.</li>
-            <li><strong>고정 메모 바로 열기:</strong> 위젯 URL(<code>?widget=pinned</code>)을 연 상태에서 <em>홈 화면에 추가</em>하면 아이콘을 누르자마자 고정 포스트잇만 바로 뜹니다.</li>
-            <li><strong>iPad 분할 화면(Slide Over):</strong> Safari 앱을 Slide Over로 띄워두면 다른 앱 옆에 포스트잇처럼 붙여두고 쓸 수 있습니다.</li>
+            <li>Safari에서 이 페이지를 열고 <strong>공유(↑) → 홈 화면에 추가</strong>를 누르세요.</li>
+            <li>홈 화면 아이콘을 누르면 📌 고정 메모만 보이는 <strong>위젯 화면</strong>이 바로 떠요.</li>
+            <li>전체 메모는 위젯의 <strong>전체 보드</strong>, 돌아올 때는 <strong>📌 위젯으로</strong>를 누르세요.</li>
           </ol>
         </div>
 
         <div class="os-panel hidden" id="os-panel-android">
           <ol class="guide-list">
-            <li><strong>홈 화면 앱 설치:</strong> Chrome 메뉴(⋮)에서 <em>홈 화면에 추가 / 앱 설치</em>를 선택하세요.</li>
-            <li><strong>홈 화면 라이브 포스트잇 위젯:</strong> Play 스토어의 무료 웹 위젯 앱(예: Web Widget 등)에 위의 <strong>위젯 주소</strong>를 넣으면 안드로이드 홈 화면에서 포스트잇을 바로 보고 수정할 수 있습니다.</li>
-            <li><strong>팝업 보기(갤럭시):</strong> 최근 앱 화면에서 팝업 보기로 띄워두면 화면 위 포스트잇처럼 사용할 수 있습니다.</li>
+            <li>Chrome 메뉴(⋮) → <strong>앱 설치</strong> 또는 <strong>홈 화면에 추가</strong>를 누르세요.</li>
+            <li>홈 화면 아이콘을 누르면 📌 고정 메모만 보이는 <strong>위젯 화면</strong>이 바로 떠요.</li>
+            <li>전체 메모는 위젯의 <strong>전체 보드</strong>, 돌아올 때는 <strong>📌 위젯으로</strong>를 누르세요.</li>
           </ol>
         </div>
+
+        <p class="alert-box widget-honest-note">
+          참고: 웹앱이라 iPhone·Android 홈 화면에 시계·날씨처럼 <strong>직접 붙는 OS 위젯</strong>은 만들 수 없어요. 대신 아이콘을 누르면 위젯 화면이 바로 뜨는 방식이에요.
+        </p>
+
+        <details class="advanced-box">
+          <summary>위젯 전용 주소 (바로가기·다른 앱에 넣기)</summary>
+          <div class="advanced-body">
+            <p class="help-text">동기화 코드가 들어 있으니 내 기기에서만 쓰세요.</p>
+            <div class="input-row">
+              <input id="widget-url-display" type="text" readonly aria-label="위젯 URL">
+              <button id="copy-widget-url-btn" class="btn btn-soft" type="button">복사</button>
+            </div>
+          </div>
+        </details>
       </div>
     </div>
   </div>
