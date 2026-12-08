@@ -458,9 +458,15 @@
     }
     // 글자 크기가 바뀌면 위젯 본문 칸 높이(줄 수 기준 상한)도 다시 맞춘다
     setTimeout(refreshWidgetBodyHeights, 0);
-    if (widgetFontValueEl) widgetFontValueEl.textContent = `${pct}%`;
-    if (widgetFontMinusEl) widgetFontMinusEl.disabled = pct <= WIDGET_FONT_STEPS[0];
-    if (widgetFontPlusEl) widgetFontPlusEl.disabled = pct >= WIDGET_FONT_STEPS[WIDGET_FONT_STEPS.length - 1];
+    updateFontScaleControls(widgetFontValueEl, widgetFontMinusEl, widgetFontPlusEl, pct);
+    const pipUi = getPipSizeUi();
+    if (pipUi) updateFontScaleControls(pipUi.value, pipUi.minus, pipUi.plus, pct);
+  }
+
+  function updateFontScaleControls(valueEl, minusEl, plusEl, pct) {
+    if (valueEl) valueEl.textContent = `${pct}%`;
+    if (minusEl) minusEl.disabled = pct <= WIDGET_FONT_STEPS[0];
+    if (plusEl) plusEl.disabled = pct >= WIDGET_FONT_STEPS[WIDGET_FONT_STEPS.length - 1];
   }
 
   function changeWidgetFontScale(dir) {
@@ -490,7 +496,8 @@
   // 브라우저가 허용하는 경우(설치 앱 창, 스크립트로 연 팝업 창, PiP)에만 창 크기를 바꿀 수 있다.
   // 고른 크기·직접 끌어 바꾼 크기는 settings(이 기기 localStorage)에만 둔다.
   const WIDGET_WINDOW_SIZES = {
-    small: { w: 280, h: 400, label: "작게" },
+    tiny: { w: 240, h: 200, label: "아주 작게" },
+    small: { w: 280, h: 300, label: "작게" },
     medium: { w: 340, h: 520, label: "보통" },
     large: { w: 420, h: 640, label: "크게" }
   };
@@ -516,7 +523,7 @@
   // 저장한 위젯 창 크기: 직접 끌어 바꾼 크기가 있으면 그것, 없으면 고른 프리셋.
   function getSavedWidgetWindowSize() {
     const w = clampWindowDim(settings.widgetWindowW, 220, 3000);
-    const h = clampWindowDim(settings.widgetWindowH, 240, 3000);
+    const h = clampWindowDim(settings.widgetWindowH, 180, 3000);
     if (w && h) return { w, h };
     const preset = WIDGET_WINDOW_SIZES[getWidgetWindowSizeKey()];
     return { w: preset.w, h: preset.h };
@@ -608,9 +615,10 @@
   }
 
   function updateWidgetWindowSizeUI() {
-    const custom = clampWindowDim(settings.widgetWindowW, 220, 3000) && clampWindowDim(settings.widgetWindowH, 240, 3000);
+    const custom = clampWindowDim(settings.widgetWindowW, 220, 3000) && clampWindowDim(settings.widgetWindowH, 180, 3000);
     const key = getWidgetWindowSizeKey();
-    for (const btn of widgetSizeButtons) {
+    const pipButtons = getPipSizeUi() ? getPipSizeUi().sizeButtons : [];
+    for (const btn of [...widgetSizeButtons, ...pipButtons]) {
       const on = !custom && btn.dataset.size === key;
       btn.classList.toggle("active", on);
       btn.setAttribute("aria-pressed", String(on));
@@ -1748,7 +1756,7 @@
     // Checklist add button
     const checkBtn = ownerDoc.createElement("button");
     checkBtn.type = "button";
-    checkBtn.className = "note-tool-btn";
+    checkBtn.className = "note-tool-btn note-check-btn";
     checkBtn.title = "체크리스트 항목 추가";
     checkBtn.textContent = "☑";
     checkBtn.addEventListener("click", (e) => {
@@ -1797,6 +1805,13 @@
 
       headerRight.append(popBtn, dupBtn, delBtn);
     } else if (isPip) {
+      // ⤡ 창 크기(글자 크기 포함) 버튼. 지금 PiP 창의 컨트롤로 등록해 둔다.
+      const pipSize = buildPipSizeControl(ownerDoc);
+      if (ui.activePip && ui.activePip.win && ui.activePip.win.document === ownerDoc) {
+        ui.activePip.sizeUi = pipSize.sizeUi;
+      }
+      headerRight.append(pipSize.el);
+
       const openFullBtn = ownerDoc.createElement("button");
       openFullBtn.type = "button";
       openFullBtn.className = "note-tool-btn";
@@ -2180,8 +2195,8 @@
     window.location.href = WIDGET_URL;
   }
 
-  function makeWidgetToolButton(icon, label, onClick) {
-    const btn = document.createElement("button");
+  function makeWidgetToolButton(icon, label, onClick, doc = document) {
+    const btn = doc.createElement("button");
     btn.type = "button";
     btn.className = "note-tool-btn widget-tool-btn";
     btn.textContent = icon;
@@ -2194,7 +2209,143 @@
     return btn;
   }
 
-  // "가" 버튼 + 크기 팝오버. 위: 글자 크기(가− · 100% · 가+), 아래: 창 크기(작게 · 보통 · 크게)
+  // 크기 팝오버의 글자 크기 줄(가− · 100% · 가+). 위젯 화면과 PiP 창이 같이 쓴다.
+  function buildFontScaleRow(doc) {
+    const row = doc.createElement("div");
+    row.className = "widget-size-row";
+    row.setAttribute("role", "group");
+    row.setAttribute("aria-label", "글자 크기");
+    const minus = makeWidgetToolButton("가−", "글자 작게", () => changeWidgetFontScale(-1), doc);
+    const plus = makeWidgetToolButton("가+", "글자 크게", () => changeWidgetFontScale(1), doc);
+    minus.classList.add("widget-font-step");
+    plus.classList.add("widget-font-step");
+    const value = doc.createElement("span");
+    value.className = "widget-font-value";
+    value.setAttribute("aria-live", "polite");
+    row.append(minus, value, plus);
+    return { row, minus, plus, value };
+  }
+
+  // 크기 팝오버의 창 크기 줄(아주 작게 · 작게 · 보통 · 크게). onChoose(key) 는 클릭 핸들러 안에서
+  // 바로(동기로) 불리므로 그 안에서 resizeTo 를 부르면 사용자 동작으로 인정된다.
+  function buildWindowSizeRow(doc, onChoose) {
+    const row = doc.createElement("div");
+    row.className = "widget-size-row widget-window-row";
+    row.setAttribute("role", "group");
+    row.setAttribute("aria-label", "창 크기");
+    const label = doc.createElement("span");
+    label.className = "widget-window-label";
+    label.textContent = "창";
+    label.setAttribute("aria-hidden", "true");
+    row.append(label);
+    const buttons = [];
+    for (const [key, preset] of Object.entries(WIDGET_WINDOW_SIZES)) {
+      const b = makeWidgetToolButton(
+        preset.label,
+        `창 크기 ${preset.label} (${preset.w}×${preset.h})`,
+        () => onChoose(key),
+        doc
+      );
+      b.classList.add("widget-font-step", "widget-window-btn");
+      b.dataset.size = key;
+      buttons.push(b);
+      row.append(b);
+    }
+    return { row, buttons };
+  }
+
+  // ===== PiP(항상 위에) 창의 크기 버튼(⤡) =====
+  // PiP 카드는 원격 변경 때마다 다시 그려지므로, 지금 붙어 있는 컨트롤의 요소들을 ui.activePip.sizeUi 에 둔다.
+  const PIP_RESIZE_FAIL_MSG = "이 브라우저에서는 창 가장자리를 끌어서 크기를 바꿔 주세요";
+
+  function getPipSizeUi() {
+    if (!ui.activePip || !ui.activePip.win || ui.activePip.win.closed) return null;
+    return ui.activePip.sizeUi || null;
+  }
+
+  function isPipSizePopoverOpen() {
+    const s = getPipSizeUi();
+    return Boolean(s && !s.pop.classList.contains("hidden"));
+  }
+
+  function setPipSizePopoverOpen(open) {
+    const s = getPipSizeUi();
+    if (!s) return;
+    s.pop.classList.toggle("hidden", !open);
+    s.btn.setAttribute("aria-expanded", String(open));
+    s.btn.classList.toggle("active", open);
+    if (!open) s.msg.classList.add("hidden");
+  }
+
+  function showPipResizeMessage() {
+    const s = getPipSizeUi();
+    if (!s) return;
+    s.msg.classList.remove("hidden");
+    clearTimeout(s.msgTimer);
+    s.msgTimer = setTimeout(() => s.msg.classList.add("hidden"), 4500);
+  }
+
+  // PiP 창 안의 창 크기 버튼. 클릭 핸들러 안에서 await 없이 바로 resizeTo 를 불러야
+  // Chrome 이 사용자 동작으로 인정한다(아니면 NotAllowedError).
+  function choosePipWindowSize(key) {
+    const preset = WIDGET_WINDOW_SIZES[key];
+    const pip = ui.activePip;
+    if (!preset || !pip || !pip.win || pip.win.closed) return;
+    let resized = false;
+    try {
+      if (typeof pip.win.resizeTo === "function") {
+        pip.win.resizeTo(preset.w, preset.h);
+        resized = true;
+      }
+    } catch {
+      resized = false;
+    }
+    // 다음에 PiP·위젯을 열 때도 이 크기로 연다
+    settings.widgetWindowSize = key;
+    settings.widgetWindowW = 0;
+    settings.widgetWindowH = 0;
+    saveSettings();
+    broadcastSettingsChange();
+    updateWidgetWindowSizeUI();
+    if (!resized) showPipResizeMessage();
+  }
+
+  // PiP 카드 머리 줄의 ⤡ 버튼 + 팝오버(글자 크기 · 창 크기 · 안내). 위젯 팝오버와 같은 CSS 를 쓴다.
+  function buildPipSizeControl(doc) {
+    const tools = doc.createElement("div");
+    tools.className = "widget-tools pip-size-tools";
+    const wrap = doc.createElement("div");
+    wrap.className = "widget-font-wrap pip-size-wrap";
+
+    const btn = makeWidgetToolButton("⤡", "창 크기", () => {
+      setPipSizePopoverOpen(!isPipSizePopoverOpen());
+    }, doc);
+    btn.classList.add("pip-size-btn");
+    btn.setAttribute("aria-haspopup", "true");
+    btn.setAttribute("aria-expanded", "false");
+
+    const pop = doc.createElement("div");
+    pop.className = "widget-font-popover hidden";
+    pop.setAttribute("role", "group");
+    pop.setAttribute("aria-label", "크기");
+
+    const font = buildFontScaleRow(doc);
+    const size = buildWindowSizeRow(doc, choosePipWindowSize);
+    const msg = doc.createElement("p");
+    msg.className = "widget-window-hint pip-resize-msg hidden";
+    msg.setAttribute("role", "status");
+    msg.textContent = PIP_RESIZE_FAIL_MSG;
+    pop.append(font.row, size.row, msg);
+    wrap.append(btn, pop);
+    tools.append(wrap);
+
+    return {
+      el: tools,
+      sizeUi: { pop, btn, msg, value: font.value, minus: font.minus, plus: font.plus, sizeButtons: size.buttons, msgTimer: null }
+    };
+  }
+
+  // "가" 버튼 + 크기 팝오버. 위: 글자 크기(가− · 100% · 가+), 아래: 창 크기(아주 작게 · 작게 · 보통 · 크게)
   // 또는 안내 문구. 팝오버 밖을 누르거나 Esc 로 닫힌다.
   function buildWidgetFontControl() {
     const wrap = document.createElement("div");
@@ -2211,43 +2362,14 @@
     pop.setAttribute("role", "group");
     pop.setAttribute("aria-label", "크기");
 
-    const fontRow = document.createElement("div");
-    fontRow.className = "widget-size-row";
-    fontRow.setAttribute("role", "group");
-    fontRow.setAttribute("aria-label", "글자 크기");
-    const minus = makeWidgetToolButton("가−", "글자 작게", () => changeWidgetFontScale(-1));
-    const plus = makeWidgetToolButton("가+", "글자 크게", () => changeWidgetFontScale(1));
-    minus.classList.add("widget-font-step");
-    plus.classList.add("widget-font-step");
-    const value = document.createElement("span");
-    value.className = "widget-font-value";
-    value.setAttribute("aria-live", "polite");
-    fontRow.append(minus, value, plus);
+    const { row: fontRow, minus, plus, value } = buildFontScaleRow(document);
     pop.append(fontRow);
 
     const sizeMode = getWindowSizeUiMode();
     widgetSizeButtons = [];
     if (sizeMode === "row") {
-      const sizeRow = document.createElement("div");
-      sizeRow.className = "widget-size-row widget-window-row";
-      sizeRow.setAttribute("role", "group");
-      sizeRow.setAttribute("aria-label", "창 크기");
-      const label = document.createElement("span");
-      label.className = "widget-window-label";
-      label.textContent = "창";
-      label.setAttribute("aria-hidden", "true");
-      sizeRow.append(label);
-      for (const [key, preset] of Object.entries(WIDGET_WINDOW_SIZES)) {
-        const b = makeWidgetToolButton(
-          preset.label,
-          `창 크기 ${preset.label} (${preset.w}×${preset.h})`,
-          () => chooseWidgetWindowSize(key)
-        );
-        b.classList.add("widget-font-step", "widget-window-btn");
-        b.dataset.size = key;
-        widgetSizeButtons.push(b);
-        sizeRow.append(b);
-      }
+      const { row: sizeRow, buttons } = buildWindowSizeRow(document, chooseWidgetWindowSize);
+      widgetSizeButtons = buttons;
       pop.append(sizeRow);
     } else if (sizeMode === "hint") {
       const hint = document.createElement("p");
@@ -2412,6 +2534,16 @@
   }
 
   // ===== Document Picture-in-Picture Floating Post-it (Always-on-Top!) =====
+  function isWindowsPlatform() {
+    try {
+      const uaData = navigator.userAgentData;
+      if (uaData && uaData.platform === "Windows") return true;
+      return /Windows/.test(navigator.userAgent || "");
+    } catch {
+      return false;
+    }
+  }
+
   async function openFloatingWidget(noteId) {
     let targetId = noteId;
     if (!targetId) {
@@ -2453,6 +2585,8 @@
         pipWin.document.title = note.title ? `${note.title} — 포스트잇` : "포스트잇 위젯";
         pipWin.document.documentElement.dataset.theme = getEffectiveTheme();
         pipWin.document.documentElement.style.setProperty("--widget-font-scale", String(getWidgetFontScale() / 100));
+        // Windows 는 PiP 창 바깥을 각지게 그리므로, 안쪽 포스트잇을 둥글게 살짝 띄워 보이게 한다(CSS: .pip-rounded)
+        if (isWindowsPlatform()) pipWin.document.documentElement.classList.add("pip-rounded");
 
         const wrap = pipWin.document.createElement("div");
         wrap.className = "widget-single-wrap";
@@ -2480,6 +2614,20 @@
         // Close color popovers when clicking outside in PiP
         pipWin.document.addEventListener("click", () => {
           pipWin.document.querySelectorAll(".color-popover:not(.hidden)").forEach((p) => p.classList.add("hidden"));
+        });
+
+        // ⤡ 크기 팝오버: 밖을 누르면 닫는다(카드 버튼들이 전파를 막아도 놓치지 않게 캡처 단계)
+        pipWin.document.addEventListener("click", (e) => {
+          if (!isPipSizePopoverOpen()) return;
+          if (e.target && e.target.closest && e.target.closest(".pip-size-wrap")) return;
+          setPipSizePopoverOpen(false);
+        }, true);
+        pipWin.document.addEventListener("keydown", (e) => {
+          if (e.key !== "Escape" || !isPipSizePopoverOpen()) return;
+          const s = getPipSizeUi();
+          const focusWasInside = s && s.pop.contains(pipWin.document.activeElement);
+          setPipSizePopoverOpen(false);
+          if (focusWasInside) s.btn.focus();
         });
 
         showToast("항상 위 플로팅 포스트잇 위젯이 열렸습니다.");
@@ -2522,9 +2670,17 @@
       closePipWindow();
       return;
     }
+    // 원격 변경으로 다시 그려도 열려 있던 크기 팝오버는 열린 채로 둔다
+    const sizePopWasOpen = isPipSizePopoverOpen();
     root.innerHTML = "";
     root.appendChild(createNoteCard(note, { isPip: true, ownerDoc: ui.activePip.win.document }));
     applyWidgetBackground(ui.activePip.win.document, note.color);
+    const pipUi = getPipSizeUi();
+    if (pipUi) {
+      updateFontScaleControls(pipUi.value, pipUi.minus, pipUi.plus, getWidgetFontScale());
+      updateWidgetWindowSizeUI();
+      if (sizePopWasOpen) setPipSizePopoverOpen(true);
+    }
   }
 
   function syncPipContent({ force = false } = {}) {
