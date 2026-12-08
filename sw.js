@@ -1,6 +1,6 @@
 "use strict";
 
-const CACHE_NAME = "my-memo-shell-v9";
+const CACHE_NAME = "my-memo-shell-v10";
 const APP_SHELL = [
   "./",
   "./index.html",
