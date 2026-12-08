@@ -1229,57 +1229,6 @@ button {
   }
 }
 
-/* ===== Windows 의 항상 위에(PiP) 창: 안쪽 포스트잇을 둥글게 =====
-   PiP 창 바깥 테두리·투명도는 페이지가 못 바꾸고 Windows 는 각지게 그린다.
-   그래서 app.js 가 Windows 에서 연 PiP 문서에만 <html class="pip-rounded"> 를 달고,
-   포스트잇을 창 가장자리에서 조금 띄워 둥근 모서리로 그린다. 바깥 바탕은 Chrome PiP
-   위쪽 막대와 어울리는 중립색. Mac·다른 OS 의 PiP 와 위젯 화면은 이 규칙에 걸리지 않는다. */
-:root.pip-rounded {
-  --pip-frame-bg: #f3f3f3;
-  --pip-radius: 18px;
-}
-:root.pip-rounded[data-theme="dark"] {
-  --pip-frame-bg: #202020;
-}
-:root.pip-rounded,
-:root.pip-rounded[data-widget-bg],
-:root.pip-rounded[data-widget-bg] body {
-  background: var(--pip-frame-bg);
-}
-:root.pip-rounded #pip-root {
-  height: 100vh;
-  height: 100dvh;
-  padding: 6px;
-}
-/* overflow: hidden 은 주지 않는다: 색 고르기·글자 크기 팝오버가 머리 줄 아래로 펼쳐져
-   카드 끝까지 닿을 수 있어 잘리면 안 된다. 카드 바탕은 이 border-radius 로 둥글고,
-   아래 줄이 숨은 낮은 창(높이 260px 이하)에서는 맨 아래인 .note-content 가 같은 반지름으로
-   스크롤 막대까지 잘라 주므로 아래 모서리도 둥글게 보인다. */
-:root.pip-rounded #pip-root .note-card {
-  border-radius: var(--pip-radius);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
-}
-:root.pip-rounded[data-theme="dark"] #pip-root .note-card {
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
-}
-:root.pip-rounded #pip-root .note-card > .note-header {
-  border-radius: var(--pip-radius) var(--pip-radius) 0 0;
-  /* 양 끝 버튼이 둥근 모서리에 잘리지 않게 좌우 안쪽 여백을 4px 더(기본 6px → 10px) */
-  padding-left: 10px;
-  padding-right: 10px;
-}
-/* 아주 좁은 창(폭 270px 이하, 기본 3px)에서도 4px 더 */
-@media (max-width: 270px) {
-  :root.pip-rounded #pip-root .note-card > .note-header {
-    padding-left: 7px;
-    padding-right: 7px;
-  }
-}
-/* 아래 줄을 숨긴 낮은 창에서 본문 스크롤 막대가 둥근 모서리 밖으로 삐져나오지 않게 */
-:root.pip-rounded #pip-root .note-content {
-  border-radius: 0 0 var(--pip-radius) var(--pip-radius);
-}
-
 .widget-honest-note {
   margin-top: 12px;
   background: var(--surface);

@@ -2534,16 +2534,6 @@
   }
 
   // ===== Document Picture-in-Picture Floating Post-it (Always-on-Top!) =====
-  function isWindowsPlatform() {
-    try {
-      const uaData = navigator.userAgentData;
-      if (uaData && uaData.platform === "Windows") return true;
-      return /Windows/.test(navigator.userAgent || "");
-    } catch {
-      return false;
-    }
-  }
-
   async function openFloatingWidget(noteId) {
     let targetId = noteId;
     if (!targetId) {
@@ -2585,8 +2575,6 @@
         pipWin.document.title = note.title ? `${note.title} — 포스트잇` : "포스트잇 위젯";
         pipWin.document.documentElement.dataset.theme = getEffectiveTheme();
         pipWin.document.documentElement.style.setProperty("--widget-font-scale", String(getWidgetFontScale() / 100));
-        // Windows 는 PiP 창 바깥을 각지게 그리므로, 안쪽 포스트잇을 둥글게 살짝 띄워 보이게 한다(CSS: .pip-rounded)
-        if (isWindowsPlatform()) pipWin.document.documentElement.classList.add("pip-rounded");
 
         const wrap = pipWin.document.createElement("div");
         wrap.className = "widget-single-wrap";
