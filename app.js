@@ -456,6 +456,8 @@
     if (ui.activePip && ui.activePip.win && !ui.activePip.win.closed) {
       ui.activePip.win.document.documentElement.style.setProperty("--widget-font-scale", value);
     }
+    // 글자 크기가 바뀌면 위젯 본문 칸 높이(줄 수 기준 상한)도 다시 맞춘다
+    setTimeout(refreshWidgetBodyHeights, 0);
     if (widgetFontValueEl) widgetFontValueEl.textContent = `${pct}%`;
     if (widgetFontMinusEl) widgetFontMinusEl.disabled = pct <= WIDGET_FONT_STEPS[0];
     if (widgetFontPlusEl) widgetFontPlusEl.disabled = pct >= WIDGET_FONT_STEPS[WIDGET_FONT_STEPS.length - 1];
@@ -1648,10 +1650,35 @@
 
   function autoResizeTextarea(el) {
     if (!el) return;
-    // Only auto-grow in grid mode; board and single-widget modes flex-fill their card
-    if (el.closest(".view-board") || el.closest(".widget-single-wrap")) return;
+    // 자유 보드: 카드 크기에 맞춰 채우므로 손대지 않는다
+    if (el.closest(".view-board")) return;
+    if (el.closest(".widget-single-wrap, .widget-pinned-list")) {
+      // 위젯(고정 메모 · 메모 한 장 · PiP): 글 길이에 맞추되, CSS min/max-height 가
+      // 최소 2줄 ~ 최대(6줄 또는 화면 35%)로 묶고 넘치면 칸 안에서 스크롤한다.
+      const keepScroll = el.scrollTop;
+      el.style.height = "auto";
+      el.style.height = `${el.scrollHeight}px`;
+      el.scrollTop = keepScroll;
+      return;
+    }
+    // 전체 보드 그리드: 최소 84px, 글 길이만큼 늘어난다
     el.style.height = "auto";
     el.style.height = `${Math.max(84, el.scrollHeight)}px`;
+  }
+
+  // 위젯 본문 칸 높이를 다시 맞춘다(글자 크기 변경 · 화면 회전 · 창 크기 변경 뒤).
+  function refreshWidgetBodyHeights() {
+    const docs = [document];
+    if (ui.activePip && ui.activePip.win && !ui.activePip.win.closed) docs.push(ui.activePip.win.document);
+    for (const doc of docs) {
+      doc.querySelectorAll(".widget-single-wrap .note-body, .widget-pinned-list .note-body").forEach(autoResizeTextarea);
+    }
+  }
+
+  let widgetBodyResizeTimer = null;
+  function scheduleWidgetBodyRefresh() {
+    clearTimeout(widgetBodyResizeTimer);
+    widgetBodyResizeTimer = setTimeout(refreshWidgetBodyHeights, 120);
   }
 
   function createNoteCard(note, { isBoard = false, isWidget = false, isPip = false, showSyncDot = false, ownerDoc = document } = {}) {
@@ -1937,9 +1964,11 @@
       attachBoardDragAndResize(card, header, resizeHandle, note.id);
     }
 
-    // Auto-size textarea in grid mode after attachment
-    if (!isBoard && !isWidget && !isPip) {
-      requestAnimationFrame(() => autoResizeTextarea(bodyInput));
+    // 붙인 뒤 본문 높이 맞추기: 그리드(끝없이 늘어남)와 위젯·PiP(상한 있음). 자유 보드는 제외.
+    // PiP 카드는 그 창의 requestAnimationFrame 을 쓴다(본 창이 가려져 멈춰 있어도 동작).
+    if (!isBoard) {
+      const raf = (ownerDoc.defaultView || window).requestAnimationFrame || requestAnimationFrame;
+      raf(() => autoResizeTextarea(bodyInput));
     }
 
     return card;
@@ -2432,6 +2461,8 @@
 
         ui.activePip = { win: pipWin, noteId: targetId };
         renderPipBody();
+        // PiP 창 크기를 바꾸면 본문 칸 상한(화면 35%)이 달라지므로 다시 맞춘다
+        pipWin.addEventListener("resize", scheduleWidgetBodyRefresh);
 
         pipWin.addEventListener("pagehide", () => {
           ui.activePip = null;
@@ -3064,6 +3095,9 @@
     applyWidgetFontScale();
     applySavedWidgetWindowSizeOnLaunch();
     initWindowResizeMemory();
+    // 화면 회전 · 창 크기 변경 뒤 위젯 본문 칸 높이를 다시 맞춘다(전체 보드에는 해당 칸이 없어 영향 없음)
+    window.addEventListener("resize", scheduleWidgetBodyRefresh);
+    window.addEventListener("orientationchange", scheduleWidgetBodyRefresh);
     initLocalBroadcast();
     bindEvents();
     renderAll();

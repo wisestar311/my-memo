@@ -933,10 +933,6 @@ button {
   padding: 14px 16px 12px;
 }
 
-.widget-single-wrap .note-body {
-  min-height: 140px;
-}
-
 /* 고정 메모 위젯: 포스트잇을 창 폭 가득, 사이 간격 없이 위아래로 이어 붙인다 */
 .widget-pinned-list {
   flex: 1;
@@ -949,6 +945,7 @@ button {
 }
 
 .widget-pinned-list .note-card {
+  flex-shrink: 0; /* 카드는 줄어들지 않고, 넘치면 위젯 전체가 스크롤된다 */
   min-height: 0;
   border-radius: 0;
   box-shadow: none;
@@ -976,10 +973,6 @@ button {
 
 .widget-pinned-list .note-card:first-child > .note-header {
   padding-top: calc(6px + env(safe-area-inset-top));
-}
-
-.widget-pinned-list .note-body {
-  min-height: 56px;
 }
 
 /* 첫 포스트잇 머리 줄 오른쪽의 도구 묶음(동기화 점 · ＋ · ⧉ · ▦) */
@@ -1061,9 +1054,22 @@ button {
   font-size: calc(13.5px * var(--widget-font-scale));
   line-height: 1.3;
 }
+/* 위젯 본문 칸: 남는 공간을 차지하지 않고(flex 0) 글 길이만큼만 커진다.
+   높이는 app.js autoResizeTextarea 가 scrollHeight 로 맞추고, 여기 min/max 가 범위를 정한다.
+   최소 2줄, 최대 "6줄(글자 크기 배율 따라 커짐)"과 "화면 높이 35%" 중 작은 값. 넘치면 칸 안에서 스크롤.
+   em 은 본문 글자 크기(12.5px × 배율) 기준이고, 1.5em = 한 줄. */
 :is(.widget-single-wrap, .widget-pinned-list) .note-body {
+  flex: 0 0 auto;
   font-size: calc(12.5px * var(--widget-font-scale));
   line-height: 1.5;
+  min-height: 3em;
+  max-height: min(9em, 35vh);
+  max-height: min(9em, 35dvh);
+  overflow-y: auto;
+}
+/* 체크리스트는 본문 바로 아래에 붙고 줄어들지 않는다(잘리지 않게). 남는 공간은 그 아래 빈 포스트잇 색. */
+:is(.widget-single-wrap, .widget-pinned-list) .note-checklist {
+  flex-shrink: 0;
 }
 :is(.widget-single-wrap, .widget-pinned-list) .note-checklist {
   gap: calc(4px * var(--widget-font-scale));
