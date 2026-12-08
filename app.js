@@ -1,7 +1,15 @@
 "use strict";
 
+// 앱 버전. 새 버전을 배포할 때 sw.js 의 VERSION(→ CACHE_NAME)과 같은 값으로 함께 올린다.
+const APP_VERSION = "v11";
+
 (() => {
   // ===== Constants =====
+  // 새 버전 확인: 이 간격마다 + 화면이 다시 보일 때 sw.js 의 버전 문자열을 읽어 본다
+  const VERSION_CHECK_INTERVAL_MS = 30 * 60 * 1000;
+  const VERSION_CHECK_MIN_GAP_MS = 60 * 1000;
+  // 새 서비스 워커로 자동 새로 고친 시각(무한 새로고침 방지)
+  const SW_RELOAD_GUARD_KEY = "mymemo_sw_reload_at";
   const STORAGE_KEY = "mymemo_data_v1";
   const SETTINGS_KEY = "mymemo_settings_v1";
   const DIRTY_KEY = "mymemo_dirty_v1";
@@ -56,6 +64,9 @@
   const BOARD_URL = "index.html?app=board";
 
   let ui = {
+    serverVersion: null, // 서버(sw.js)에서 마지막으로 읽은 버전. 모르면 null
+    versionNoticeShown: null, // 이미 안내한 버전(같은 안내를 반복하지 않게)
+    lastVersionCheckAt: 0,
     search: "",
     colorFilter: "all",
     pinnedOnly: false,
@@ -2335,7 +2346,7 @@
     msg.className = "widget-window-hint pip-resize-msg hidden";
     msg.setAttribute("role", "status");
     msg.textContent = PIP_RESIZE_FAIL_MSG;
-    pop.append(font.row, size.row, msg);
+    pop.append(font.row, size.row, msg, buildVersionLine(doc));
     wrap.append(btn, pop);
     tools.append(wrap);
 
@@ -2343,6 +2354,15 @@
       el: tools,
       sizeUi: { pop, btn, msg, value: font.value, minus: font.minus, plus: font.plus, sizeButtons: size.buttons, msgTimer: null }
     };
+  }
+
+  // 팝오버 맨 아래의 작고 흐린 버전 표시(예: "v11")
+  function buildVersionLine(doc) {
+    const line = doc.createElement("p");
+    line.className = "app-version";
+    line.textContent = APP_VERSION;
+    line.title = `앱 버전 ${APP_VERSION}`;
+    return line;
   }
 
   // "가" 버튼 + 크기 팝오버. 위: 글자 크기(가− · 100% · 가+), 아래: 창 크기(아주 작게 · 작게 · 보통 · 크게)
@@ -2377,6 +2397,7 @@
       hint.textContent = "창 가장자리를 끌어서 크기를 바꿀 수 있어요";
       pop.append(hint);
     }
+    pop.append(buildVersionLine(document));
     wrap.append(btn, pop);
     updateWidgetWindowSizeUI();
 
@@ -2535,6 +2556,17 @@
 
   // ===== Document Picture-in-Picture Floating Post-it (Always-on-Top!) =====
   async function openFloatingWidget(noteId) {
+    // PiP 창은 이 창의 CSS 를 복사해 가므로, 이 창이 예전 버전이면 PiP 도 예전 모양이 된다.
+    // 서버에 새 버전이 있다고 이미 알고 있으면 열지 않고 새로고침을 먼저 권한다(자동 새로고침은 하지 않음).
+    if ("documentPictureInPicture" in window && hasNewerVersion()) {
+      showToast(`새 버전(${ui.serverVersion})이 있어 새로 고친 뒤 열어 주세요.`, {
+        actionLabel: "새로고침",
+        onAction: reloadForNewVersion,
+        duration: 10000
+      });
+      return;
+    }
+
     let targetId = noteId;
     if (!targetId) {
       const notes = getFilteredNotes();
@@ -2574,6 +2606,7 @@
         pipWin.document.head.appendChild(styleEl);
         pipWin.document.title = note.title ? `${note.title} — 포스트잇` : "포스트잇 위젯";
         pipWin.document.documentElement.dataset.theme = getEffectiveTheme();
+        pipWin.document.documentElement.dataset.appVersion = APP_VERSION;
         pipWin.document.documentElement.style.setProperty("--widget-font-scale", String(getWidgetFontScale() / 100));
 
         const wrap = pipWin.document.createElement("div");
@@ -3224,10 +3257,127 @@
   }
 
   // ===== Service Worker Registration =====
+  function canUseServiceWorker() {
+    return "serviceWorker" in navigator && (window.location.protocol === "https:" || window.location.hostname === "localhost");
+  }
+
   function registerServiceWorker() {
-    if ("serviceWorker" in navigator && (window.location.protocol === "https:" || window.location.hostname === "localhost")) {
-      navigator.serviceWorker.register("sw.js").catch(() => {});
+    if (!canUseServiceWorker()) return;
+    navigator.serviceWorker.register("sw.js").catch(() => {});
+
+    // 새 서비스 워커가 자리를 잡으면(=새 버전 배포) 입력 중이 아닐 때 한 번만 자동으로 새로 고친다.
+    // 처음 설치될 때(원래 컨트롤러가 없던 경우)는 새로 고칠 필요가 없다.
+    const hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if (!hadController || ui.reloadingForVersion) return;
+      if (isUserBusyForReload() || !takeSwReloadSlot()) {
+        // 입력 중이거나 방금 자동으로 새로 고쳤으면 안내만 띄운다
+        checkForNewVersion({ force: true });
+        return;
+      }
+      ui.reloadingForVersion = true;
+      window.location.reload();
+    });
+  }
+
+  // 자동 새로고침은 5분에 한 번까지만(sessionStorage 를 못 쓰면 자동 새로고침을 하지 않는다)
+  function takeSwReloadSlot() {
+    try {
+      const last = Number(sessionStorage.getItem(SW_RELOAD_GUARD_KEY)) || 0;
+      if (Date.now() - last < 5 * 60 * 1000) return false;
+      sessionStorage.setItem(SW_RELOAD_GUARD_KEY, String(Date.now()));
+      return true;
+    } catch {
+      return false;
     }
+  }
+
+  // 새로 고치면 쓰던 글·열린 항상 위에(PiP) 창이 사라질 수 있는 상태인지
+  function isUserBusyForReload() {
+    if (ui.activePip && ui.activePip.win && !ui.activePip.win.closed) return true;
+    const active = document.activeElement;
+    if (active && (active.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName))) return true;
+    return !!getEditingCard(document, false);
+  }
+
+  // ===== 새 버전 확인 =====
+  function hasNewerVersion() {
+    return !!ui.serverVersion && ui.serverVersion !== APP_VERSION;
+  }
+
+  // 서버의 sw.js 를 캐시 없이 받아 VERSION 문자열을 읽는다. 실패하면 null(조용히 넘어감).
+  async function fetchServerVersion() {
+    if (window.location.protocol === "file:" || navigator.onLine === false) return null;
+    try {
+      const res = await fetch("./sw.js", { cache: "no-store" });
+      if (!res.ok) return null;
+      const text = await res.text();
+      const m = text.match(/const\s+VERSION\s*=\s*["']([^"'\s]+)["']/);
+      return m ? m[1] : null;
+    } catch {
+      return null;
+    }
+  }
+
+  let versionCheckPromise = null;
+  function checkForNewVersion({ force = false } = {}) {
+    if (versionCheckPromise) return versionCheckPromise;
+    if (!force && Date.now() - ui.lastVersionCheckAt < VERSION_CHECK_MIN_GAP_MS) return Promise.resolve();
+    ui.lastVersionCheckAt = Date.now();
+    versionCheckPromise = fetchServerVersion()
+      .then((v) => {
+        if (!v) return;
+        ui.serverVersion = v;
+        if (v !== APP_VERSION) showNewVersionNotice(v);
+      })
+      .finally(() => {
+        versionCheckPromise = null;
+      });
+    return versionCheckPromise;
+  }
+
+  function showNewVersionNotice(version) {
+    if (ui.versionNoticeShown === version) return;
+    ui.versionNoticeShown = version;
+    showToast(`새 버전(${version})이 있어요`, {
+      actionLabel: "새로고침",
+      onAction: reloadForNewVersion,
+      duration: 30000
+    });
+  }
+
+  // 서비스 워커를 먼저 새로 받아 두고(최대 3초 기다림) 새로 고친다.
+  async function reloadForNewVersion() {
+    ui.reloadingForVersion = true;
+    try {
+      if (canUseServiceWorker()) {
+        const reg = await navigator.serviceWorker.getRegistration();
+        if (reg) {
+          await reg.update();
+          if (reg.installing || reg.waiting) {
+            await new Promise((resolve) => {
+              navigator.serviceWorker.addEventListener("controllerchange", resolve, { once: true });
+              setTimeout(resolve, 3000);
+            });
+          }
+        }
+      }
+    } catch {
+      // 오프라인 등: 그냥 새로 고친다
+    }
+    window.location.reload();
+  }
+
+  function initVersionCheck() {
+    document.querySelectorAll(".modal-version").forEach((el) => {
+      el.textContent = `버전 ${APP_VERSION}`;
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") checkForNewVersion();
+    });
+    window.addEventListener("focus", () => checkForNewVersion());
+    setTimeout(() => checkForNewVersion({ force: true }), 3000);
+    setInterval(() => checkForNewVersion({ force: true }), VERSION_CHECK_INTERVAL_MS);
   }
 
   // ===== Init =====
@@ -3246,6 +3396,7 @@
     bindEvents();
     renderAll();
     registerServiceWorker();
+    initVersionCheck();
 
     await processIncomingUrlHash();
     if (settings.syncKey && !syncCreds) {
