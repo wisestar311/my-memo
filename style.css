@@ -1063,8 +1063,9 @@ button {
   font-size: calc(12.5px * var(--widget-font-scale));
   line-height: 1.5;
   min-height: 3em;
-  max-height: min(9em, 35vh);
-  max-height: min(9em, 35dvh);
+  /* 창이 아주 낮아도(높이 200px 안팎) 상한이 2줄(3em) 밑으로 내려가지 않게 */
+  max-height: max(3em, min(9em, 35vh));
+  max-height: max(3em, min(9em, 35dvh));
   overflow-y: auto;
 }
 /* 체크리스트는 본문 바로 아래에 붙고 줄어들지 않는다(잘리지 않게). 남는 공간은 그 아래 빈 포스트잇 색. */
@@ -1146,11 +1147,17 @@ button {
   justify-content: center;
   gap: 2px;
 }
+/* 창 크기 줄: "창" 글자 옆에 버튼 4개를 2×2 로(좁은 창에서도 팝오버가 넘치지 않게) */
 .widget-window-row {
+  display: grid;
+  grid-template-columns: auto 1fr 1fr;
+  gap: 2px;
   border-top: 1px solid var(--border);
   padding-top: 4px;
 }
 .widget-window-label {
+  grid-row: span 2;
+  align-self: center;
   padding: 0 4px 0 6px;
   font-size: 11px;
   opacity: 0.7;
@@ -1170,6 +1177,14 @@ button {
   opacity: 0.75;
 }
 
+/* 팝오버가 작은 창(높이 200px 안팎)보다 커지면 팝오버 안에서 스크롤 */
+.widget-font-popover {
+  max-width: calc(100vw - 12px);
+  max-height: calc(100vh - 44px);
+  max-height: calc(100dvh - 44px);
+  overflow-y: auto;
+}
+
 /* 아주 좁은 창(폭 280px 안팎): 머리 줄 버튼을 조금 촘촘하게 해 한 줄에 맞춘다 */
 @media (max-width: 320px) {
   .widget-pinned-list .note-header {
@@ -1179,6 +1194,75 @@ button {
   .widget-pinned-list .note-tool-btn {
     width: 26px;
   }
+}
+
+/* 폭 240px 안팎(아주 작게): 머리 줄을 한 줄로 유지. 버튼을 더 좁히고, 본문 아래에도 있는
+   "체크리스트 추가"의 머리 줄 ☑ 는 숨긴다. */
+@media (max-width: 270px) {
+  :is(.widget-single-wrap, .widget-pinned-list) .note-header {
+    flex-wrap: nowrap;
+    gap: 0;
+    padding-left: 3px;
+    padding-right: 3px;
+  }
+  :is(.widget-single-wrap, .widget-pinned-list) .note-header-left,
+  :is(.widget-single-wrap, .widget-pinned-list) .note-header-right,
+  .widget-tools {
+    gap: 0;
+  }
+  /* 머리 줄 버튼만(팝오버 안 버튼 제외). 아래 640px 규칙(30px)보다 우선하도록 선택자를 구체적으로 */
+  :is(.widget-single-wrap, .widget-pinned-list) .note-header .note-tool-btn:not(.widget-font-step) {
+    width: 24px;
+  }
+  .widget-tools .sync-dot {
+    margin: 0 4px 0 2px;
+  }
+  :is(.widget-single-wrap, .widget-pinned-list) .note-check-btn {
+    display: none;
+  }
+}
+
+/* 높이 260px 이하: 아래 줄(수정 시각·배지)을 숨겨 글 쓸 자리를 남긴다 */
+@media (max-height: 260px) {
+  :is(.widget-single-wrap, .widget-pinned-list) .note-footer {
+    display: none;
+  }
+}
+
+/* ===== Windows 의 항상 위에(PiP) 창: 안쪽 포스트잇을 둥글게 =====
+   PiP 창 바깥 테두리·투명도는 페이지가 못 바꾸고 Windows 는 각지게 그린다.
+   그래서 app.js 가 Windows 에서 연 PiP 문서에만 <html class="pip-rounded"> 를 달고,
+   포스트잇을 창 가장자리에서 조금 띄워 둥근 모서리로 그린다. 바깥 바탕은 Chrome PiP
+   위쪽 막대와 어울리는 중립색. Mac·다른 OS 의 PiP 와 위젯 화면은 이 규칙에 걸리지 않는다. */
+:root.pip-rounded {
+  --pip-frame-bg: #f3f3f3;
+}
+:root.pip-rounded[data-theme="dark"] {
+  --pip-frame-bg: #202020;
+}
+:root.pip-rounded,
+:root.pip-rounded[data-widget-bg],
+:root.pip-rounded[data-widget-bg] body {
+  background: var(--pip-frame-bg);
+}
+:root.pip-rounded #pip-root {
+  height: 100vh;
+  height: 100dvh;
+  padding: 5px;
+}
+:root.pip-rounded #pip-root .note-card {
+  border-radius: 10px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+:root.pip-rounded[data-theme="dark"] #pip-root .note-card {
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+:root.pip-rounded #pip-root .note-card > .note-header {
+  border-radius: 10px 10px 0 0;
+}
+/* 아래 줄을 숨긴 낮은 창에서 본문 스크롤 막대가 둥근 모서리 밖으로 삐져나오지 않게 */
+:root.pip-rounded #pip-root .note-content {
+  border-radius: 0 0 10px 10px;
 }
 
 .widget-honest-note {
