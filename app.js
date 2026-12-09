@@ -1,7 +1,7 @@
 "use strict";
 
 // 앱 버전. 새 버전을 배포할 때 sw.js 의 VERSION(→ CACHE_NAME)과 같은 값으로 함께 올린다.
-const APP_VERSION = "v14";
+const APP_VERSION = "v15";
 
 (() => {
   // ===== Constants =====
@@ -1892,7 +1892,7 @@ const APP_VERSION = "v14";
     return `${(bytes / divisor).toLocaleString("ko-KR", { maximumFractionDigits: 1 })} ${unit}`;
   }
 
-  function createAttachmentPanel(noteId, doc) {
+  function createAttachmentPanel(noteId, doc, toolbar = null) {
     const panel = doc.createElement("section");
     panel.className = "note-attachments";
     panel.setAttribute("aria-label", "첨부 파일");
@@ -1900,20 +1900,29 @@ const APP_VERSION = "v14";
     const input = doc.createElement("input");
     input.type = "file";
     input.multiple = true;
-    input.hidden = true;
 
-    const add = doc.createElement("button");
-    add.type = "button";
-    add.textContent = "+ 파일 첨부";
+    const add = doc.createElement(toolbar ? "label" : "button");
     add.title = "파일당 최대 1GB";
-    add.addEventListener("click", () => input.click());
+    if (toolbar) {
+      // 위젯에서는 사용자가 네이티브 파일 입력을 직접 누른다.
+      add.className = "note-tool-btn note-file-add-btn";
+      add.textContent = "파일 추가";
+      add.appendChild(input);
+      toolbar.appendChild(add);
+    } else {
+      add.type = "button";
+      add.textContent = "+ 파일 첨부";
+      add.addEventListener("click", () => input.click());
+      input.hidden = true;
+      panel.append(add, input);
+    }
     const list = doc.createElement("ul");
     list.className = "note-attachment-list";
     list.hidden = true;
     const status = doc.createElement("p");
     status.className = "note-attachment-status";
     status.setAttribute("role", "status");
-    panel.append(add, input, status, list);
+    panel.append(status, list);
 
     function showAttachmentStatus(message) {
       status.textContent = message;
@@ -1983,7 +1992,7 @@ const APP_VERSION = "v14";
           });
           status.textContent = "첨부 파일을 삭제했습니다.";
           notifyAttachmentsChanged(noteId);
-          if (doc.activeElement === remove) add.focus();
+          if (doc.activeElement === remove) (toolbar ? input : add).focus();
         } catch {
           remove.disabled = false;
           status.textContent = "첨부 파일을 삭제할 수 없습니다.";
@@ -2001,7 +2010,8 @@ const APP_VERSION = "v14";
         showAttachmentStatus("파일 한 개의 최대 크기는 1GB입니다. 1GB 이하 파일을 선택해 주세요.");
         return;
       }
-      add.disabled = true;
+      input.disabled = true;
+      if (!toolbar) add.disabled = true;
       showAttachmentStatus("파일을 저장하는 중입니다.");
       const ids = files.map(() => randomId("file"));
       try {
@@ -2022,7 +2032,8 @@ const APP_VERSION = "v14";
           : "파일을 저장할 수 없습니다. 브라우저의 저장 공간과 설정을 확인해 주세요.");
       } finally {
         input.value = "";
-        add.disabled = false;
+        input.disabled = false;
+        if (!toolbar) add.disabled = false;
       }
     });
     panel.addEventListener("attachments-changed", (event) => refresh(event.detail));
@@ -2292,7 +2303,7 @@ const APP_VERSION = "v14";
 
       content.append(createBodyDivider(note.id, bodyInput), listWrap);
     }
-    content.appendChild(createAttachmentPanel(note.id, ownerDoc));
+    content.appendChild(createAttachmentPanel(note.id, ownerDoc, isWidget || isPip ? headerLeft : null));
 
     // Footer
     const footer = ownerDoc.createElement("div");

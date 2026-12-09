@@ -1083,7 +1083,7 @@ button {
 
 /* 첫 포스트잇 머리 줄 오른쪽의 도구 묶음(동기화 점 · ＋ · ⧉ · ▦) */
 .widget-pinned-list .note-header {
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
 }
 
 .widget-pinned-list .note-header-left,
@@ -1147,6 +1147,35 @@ button {
   width: 28px;
   height: 28px;
   font-size: 13px;
+}
+
+:is(.widget-single-wrap, .widget-pinned-list) .note-header .note-file-add-btn {
+  position: relative;
+  width: auto;
+  padding: 0 6px;
+  opacity: 1;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.note-file-add-btn input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.note-file-add-btn:focus-within {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}
+
+.note-file-add-btn:has(input:disabled) {
+  opacity: 0.5;
 }
 .widget-pinned-list .note-content {
   padding: 8px 12px 6px;
@@ -1321,7 +1350,7 @@ button {
    "체크리스트 추가"의 머리 줄 ☑ 는 숨긴다. */
 @media (max-width: 270px) {
   :is(.widget-single-wrap, .widget-pinned-list) .note-header {
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     gap: 0;
     padding-left: 3px;
     padding-right: 3px;
@@ -1332,7 +1361,7 @@ button {
     gap: 0;
   }
   /* 머리 줄 버튼만(팝오버 안 버튼 제외). 아래 640px 규칙(30px)보다 우선하도록 선택자를 구체적으로 */
-  :is(.widget-single-wrap, .widget-pinned-list) .note-header .note-tool-btn:not(.widget-font-step) {
+  :is(.widget-single-wrap, .widget-pinned-list) .note-header .note-tool-btn:not(.widget-font-step, .note-file-add-btn) {
     width: 24px;
   }
   .widget-tools .sync-dot {
