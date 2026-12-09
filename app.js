@@ -1,7 +1,7 @@
 "use strict";
 
 // 앱 버전. 새 버전을 배포할 때 sw.js 의 VERSION(→ CACHE_NAME)과 같은 값으로 함께 올린다.
-const APP_VERSION = "v13";
+const APP_VERSION = "v14";
 
 (() => {
   // ===== Constants =====
@@ -1863,20 +1863,22 @@ const APP_VERSION = "v13";
     });
   }
 
-  function refreshAttachmentPanels(noteId) {
+  function refreshAttachmentPanels(noteId, sourcePanel, addedFileId) {
     const pipWin = ui.activePip?.win;
     const docs = pipWin && !pipWin.closed ? [document, pipWin.document] : [document];
     for (const doc of docs) {
       for (const panel of doc.querySelectorAll(".note-attachments")) {
         if (panel.closest(".note-card").dataset.id === noteId) {
-          panel.dispatchEvent(new doc.defaultView.Event("attachments-changed"));
+          panel.dispatchEvent(new doc.defaultView.CustomEvent("attachments-changed", {
+            detail: panel === sourcePanel ? addedFileId : null
+          }));
         }
       }
     }
   }
 
-  function notifyAttachmentsChanged(noteId) {
-    refreshAttachmentPanels(noteId);
+  function notifyAttachmentsChanged(noteId, sourcePanel, addedFileId) {
+    refreshAttachmentPanels(noteId, sourcePanel, addedFileId);
     try {
       localStorage.setItem(ATTACHMENT_NOTICE_KEY, `${randomId("files")}:${noteId}`);
     } catch {
@@ -1913,16 +1915,26 @@ const APP_VERSION = "v13";
     status.setAttribute("role", "status");
     panel.append(add, input, status, list);
 
+    function showAttachmentStatus(message) {
+      status.textContent = message;
+      status.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+
     let loadSequence = 0;
-    async function refresh() {
+    async function refresh(addedFileId) {
       const sequence = ++loadSequence;
       try {
         const records = await attachmentTransaction("metadata", "readonly", (transaction) =>
           transaction.objectStore("metadata").index("noteId").getAll(noteId));
         if (sequence !== loadSequence) return;
         records.sort((a, b) => a.createdAt - b.createdAt);
-        list.replaceChildren(...records.map(buildRow));
+        const rows = records.map(buildRow);
+        list.replaceChildren(...rows);
         list.hidden = records.length === 0;
+        if (addedFileId) {
+          rows[records.findIndex((record) => record.id === addedFileId)]
+            ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+        }
       } catch {
         if (sequence === loadSequence) status.textContent = "첨부 파일을 불러올 수 없습니다.";
       }
@@ -1983,35 +1995,37 @@ const APP_VERSION = "v13";
 
     input.addEventListener("change", async () => {
       const files = Array.from(input.files);
-      input.value = "";
       if (files.length === 0) return;
       if (files.some((file) => file.size > MAX_ATTACHMENT_BYTES)) {
-        status.textContent = "파일 한 개의 최대 크기는 1GB입니다. 1GB 이하 파일을 선택해 주세요.";
+        input.value = "";
+        showAttachmentStatus("파일 한 개의 최대 크기는 1GB입니다. 1GB 이하 파일을 선택해 주세요.");
         return;
       }
       add.disabled = true;
-      status.textContent = "파일을 저장하는 중입니다.";
+      showAttachmentStatus("파일을 저장하는 중입니다.");
+      const ids = files.map(() => randomId("file"));
       try {
         await attachmentTransaction(["metadata", "files"], "readwrite", (transaction) => {
           const metadata = transaction.objectStore("metadata");
           const fileStore = transaction.objectStore("files");
-          for (const file of files) {
-            const id = randomId("file");
+          files.forEach((file, index) => {
+            const id = ids[index];
             fileStore.add(file, id);
             metadata.add({ id, noteId, name: file.name, size: file.size, createdAt: Date.now() });
-          }
+          });
         });
-        status.textContent = `파일 ${files.length}개를 저장했습니다.`;
-        notifyAttachmentsChanged(noteId);
+        showAttachmentStatus(`파일 ${files.length}개를 이 브라우저에 저장했습니다.`);
+        notifyAttachmentsChanged(noteId, panel, ids[0]);
       } catch (error) {
-        status.textContent = error?.name === "QuotaExceededError"
+        showAttachmentStatus(error?.name === "QuotaExceededError"
           ? "브라우저의 저장 공간이 부족해 파일을 저장할 수 없습니다."
-          : "파일을 저장할 수 없습니다. 브라우저의 저장 공간과 설정을 확인해 주세요.";
+          : "파일을 저장할 수 없습니다. 브라우저의 저장 공간과 설정을 확인해 주세요.");
       } finally {
+        input.value = "";
         add.disabled = false;
       }
     });
-    panel.addEventListener("attachments-changed", refresh);
+    panel.addEventListener("attachments-changed", (event) => refresh(event.detail));
     refresh();
     return panel;
   }
