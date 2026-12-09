@@ -1,7 +1,7 @@
 "use strict";
 
 // 앱 버전. 새 버전을 배포할 때 sw.js 의 VERSION(→ CACHE_NAME)과 같은 값으로 함께 올린다.
-const APP_VERSION = "v15";
+const APP_VERSION = "v16";
 
 (() => {
   // ===== Constants =====
@@ -262,6 +262,8 @@ const APP_VERSION = "v15";
     const defaults = {
       syncKey: "",
       relayUrl: DEFAULT_RELAY,
+      fileStorageUrl: "",
+      fileStorageCode: "",
       viewMode: "grid",
       theme: "auto",
       widgetFontScale: 100, // 위젯 글자 크기(%), 이 기기에만 저장(동기화하지 않음)
@@ -994,6 +996,7 @@ const APP_VERSION = "v15";
   }
 
   async function refreshSyncConnection({ isNewJoin = false } = {}) {
+    syncFilesInBackground();
     closeEventSource();
     syncCreds = null;
 
@@ -1819,6 +1822,74 @@ const APP_VERSION = "v15";
   }
 
   // 파일 원본은 메모의 JSON과 분리해 저장하고 다운로드할 때만 읽는다.
+  let fileCloudState;
+  function getFileCloudState() {
+    const config = JSON.stringify([settings.fileStorageUrl, settings.fileStorageCode, settings.syncKey]);
+    if (fileCloudState?.config === config) return fileCloudState;
+    const previous = fileCloudState;
+    previous?.abort.abort();
+    const { fileStorageUrl, fileStorageCode, syncKey } = settings;
+    fileCloudState = {
+      config,
+      abort: new AbortController(),
+      records: new Map(),
+      connection: fileStorageUrl && fileStorageCode && syncKey
+        ? attachmentCloud.connect(fileStorageUrl, fileStorageCode, syncKey)
+        : null
+    };
+    for (const { noteId } of previous?.records.values() ?? []) refreshAttachmentPanels(noteId);
+    return fileCloudState;
+  }
+
+  async function syncFilesToStorage() {
+    const cloud = getFileCloudState();
+    if (!cloud.connection || !navigator.onLine) return;
+    if (cloud.syncing) return cloud.syncing;
+    const run = async () => {
+      const connection = await cloud.connection;
+      const signal = cloud.abort.signal;
+      const pending = await attachmentTransaction("metadata", "readonly", (transaction) =>
+        transaction.objectStore("metadata").getAll());
+      const records = await connection.catalog(cloud.records, signal);
+      for (const record of pending) {
+        if (record.pendingCloud !== connection.scope) continue;
+        if (!records.has(record.id)) {
+          const file = await attachmentTransaction("files", "readonly", (transaction) =>
+            transaction.objectStore("files").get(record.id));
+          if (!file) continue;
+          await connection.upload(record, file, signal);
+          records.set(record.id, record);
+        }
+        await attachmentTransaction("metadata", "readwrite", (transaction) => {
+          const store = transaction.objectStore("metadata");
+          const check = store.get(record.id);
+          check.onsuccess = () => {
+            const latest = check.result;
+            if (latest?.pendingCloud === connection.scope) {
+              delete latest.pendingCloud;
+              store.put(latest);
+            }
+          };
+        });
+      }
+      if (signal.aborted) return;
+      const notes = new Set([...cloud.records.values(), ...records.values()].map((record) => record.noteId));
+      cloud.records = records;
+      for (const id of notes) refreshAttachmentPanels(id);
+    };
+    cloud.syncing = cloud.connection.then(connection => navigator.locks
+      ? navigator.locks.request(`memo-attachment-sync:${connection.scope}`, { signal: cloud.abort.signal }, run)
+      : run()
+    ).finally(() => { cloud.syncing = null; });
+    return cloud.syncing;
+  }
+
+  function syncFilesInBackground() {
+    syncFilesToStorage().catch(() => {
+      // 연결이 복구되면 다음 동기화에서 대기 중인 첨부를 다시 보낸다.
+    });
+  }
+
   let attachmentDatabase;
   function openAttachmentDatabase() {
     if (!attachmentDatabase) {
@@ -1933,11 +2004,15 @@ const APP_VERSION = "v15";
     async function refresh(addedFileId) {
       const sequence = ++loadSequence;
       try {
-        const records = await attachmentTransaction("metadata", "readonly", (transaction) =>
+        const local = await attachmentTransaction("metadata", "readonly", (transaction) =>
           transaction.objectStore("metadata").index("noteId").getAll(noteId));
         if (sequence !== loadSequence) return;
+        const cloud = getFileCloudState();
+        const localIds = new Set(local.map((record) => record.id));
+        const remote = Array.from(cloud.records.values()).filter((record) => record.noteId === noteId && !localIds.has(record.id));
+        const records = local.concat(remote);
         records.sort((a, b) => a.createdAt - b.createdAt);
-        const rows = records.map(buildRow);
+        const rows = records.map((record) => buildRow(record, localIds.has(record.id), cloud));
         list.replaceChildren(...rows);
         list.hidden = records.length === 0;
         if (addedFileId) {
@@ -1949,7 +2024,7 @@ const APP_VERSION = "v15";
       }
     }
 
-    function buildRow(record) {
+    function buildRow(record, isLocal, cloud) {
       const row = doc.createElement("li");
       const download = doc.createElement("button");
       download.type = "button";
@@ -1958,8 +2033,17 @@ const APP_VERSION = "v15";
       download.title = `${record.name} 다운로드`;
       download.addEventListener("click", async () => {
         try {
-          const file = await attachmentTransaction("files", "readonly", (transaction) =>
-            transaction.objectStore("files").get(record.id));
+          let file;
+          if (isLocal) {
+            file = await attachmentTransaction("files", "readonly", (transaction) =>
+              transaction.objectStore("files").get(record.id));
+          } else {
+            download.disabled = true;
+            showAttachmentStatus("암호화된 파일을 내려받는 중입니다.");
+            const connection = await cloud.connection;
+            file = await connection.download(record, cloud.abort.signal);
+            status.textContent = "";
+          }
           if (!file) {
             status.textContent = "파일이 이미 삭제되었습니다.";
             refresh();
@@ -1975,17 +2059,26 @@ const APP_VERSION = "v15";
           setTimeout(() => URL.revokeObjectURL(url), 60_000);
         } catch {
           status.textContent = "파일을 다운로드할 수 없습니다.";
+        } finally {
+          download.disabled = false;
         }
       });
       const size = doc.createElement("span");
       size.textContent = formatAttachmentSize(record.size);
       const remove = doc.createElement("button");
       remove.type = "button";
-      remove.textContent = "삭제";
-      remove.setAttribute("aria-label", `${record.name} 삭제`);
+      const isShared = cloud.records.has(record.id);
+      remove.textContent = isShared ? "공유 삭제" : "삭제";
+      remove.setAttribute("aria-label", `${record.name} ${remove.textContent}`);
       remove.addEventListener("click", async () => {
         remove.disabled = true;
         try {
+          if (cloud.syncing) await cloud.syncing.catch(() => {});
+          if (cloud.records.has(record.id)) {
+            const connection = await cloud.connection;
+            await connection.remove(record.id, cloud.abort.signal);
+            cloud.records.delete(record.id);
+          }
           await attachmentTransaction(["metadata", "files"], "readwrite", (transaction) => {
             transaction.objectStore("metadata").delete(record.id);
             transaction.objectStore("files").delete(record.id);
@@ -1999,6 +2092,34 @@ const APP_VERSION = "v15";
         }
       });
       row.append(download, size, remove);
+      if (!isShared && isLocal && cloud.connection) {
+        const share = doc.createElement("button");
+        share.type = "button";
+        share.className = "note-attachment-share";
+        share.textContent = record.pendingCloud ? "다시 동기화" : "동기화";
+        share.addEventListener("click", async () => {
+          share.disabled = true;
+          try {
+            const connection = await cloud.connection;
+            await attachmentTransaction("metadata", "readwrite", (transaction) => {
+              const store = transaction.objectStore("metadata");
+              const lookup = store.get(record.id);
+              lookup.onsuccess = () => {
+                if (lookup.result) store.put({ ...lookup.result, pendingCloud: connection.scope });
+              };
+            });
+            showAttachmentStatus("첨부 파일을 암호화해 동기화하는 중입니다.");
+            if (cloud.syncing) await cloud.syncing.catch(() => {});
+            await syncFilesToStorage();
+            showAttachmentStatus(cloud.records.has(record.id) ? "다른 기기에서 이 첨부 파일을 받을 수 있습니다." : "연결되면 첨부 파일을 동기화합니다.");
+          } catch {
+            showAttachmentStatus("첨부 파일 동기화에 실패했습니다. 저장소 연결을 확인해 주세요.");
+          } finally {
+            share.disabled = false;
+          }
+        });
+        row.append(share);
+      }
       return row;
     }
 
@@ -2015,17 +2136,34 @@ const APP_VERSION = "v15";
       showAttachmentStatus("파일을 저장하는 중입니다.");
       const ids = files.map(() => randomId("file"));
       try {
+        const cloud = getFileCloudState();
+        const connection = await cloud.connection;
         await attachmentTransaction(["metadata", "files"], "readwrite", (transaction) => {
           const metadata = transaction.objectStore("metadata");
           const fileStore = transaction.objectStore("files");
           files.forEach((file, index) => {
             const id = ids[index];
             fileStore.add(file, id);
-            metadata.add({ id, noteId, name: file.name, size: file.size, createdAt: Date.now() });
+            const record = { id, noteId, name: file.name, size: file.size, createdAt: Date.now() };
+            if (connection) record.pendingCloud = connection.scope;
+            metadata.add(record);
           });
         });
-        showAttachmentStatus(`파일 ${files.length}개를 이 브라우저에 저장했습니다.`);
+        showAttachmentStatus(connection
+          ? `파일 ${files.length}개를 저장했습니다. 첨부 파일을 동기화합니다.`
+          : `파일 ${files.length}개를 이 브라우저에 저장했습니다.`);
         notifyAttachmentsChanged(noteId, panel, ids[0]);
+        if (connection && navigator.onLine) {
+          if (cloud.syncing) await cloud.syncing.catch(() => {});
+          try {
+            await syncFilesToStorage();
+            if (ids.every((id) => cloud.records.has(id))) {
+              showAttachmentStatus("다른 기기에서 첨부 파일을 받을 수 있습니다.");
+            }
+          } catch {
+            showAttachmentStatus("파일을 이 브라우저에 저장했습니다. 연결이 복구되면 다시 동기화합니다.");
+          }
+        }
       } catch (error) {
         showAttachmentStatus(error?.name === "QuotaExceededError"
           ? "브라우저의 저장 공간이 부족해 파일을 저장할 수 없습니다."
@@ -3074,7 +3212,15 @@ const APP_VERSION = "v15";
     const el = document.getElementById(id);
     if (!el) return;
     el.classList.remove("hidden");
-    if (id === "sync-modal") updateSyncModalUI();
+    if (id === "sync-modal") {
+      updateSyncModalUI();
+      const code = document.getElementById("file-storage-code");
+      code.type = "password";
+      code.value = settings.fileStorageCode;
+      document.getElementById("file-storage-url").value = settings.fileStorageUrl;
+      document.getElementById("file-storage-status").textContent = settings.fileStorageCode
+        ? "이 기기에 저장소 연결을 설정했습니다." : "";
+    }
     if (id === "widget-modal") updateWidgetModalUI();
   }
 
@@ -3386,6 +3532,7 @@ const APP_VERSION = "v15";
     });
 
     document.getElementById("sync-now-btn").addEventListener("click", async () => {
+      syncFilesInBackground();
       if (!syncCreds) {
         await refreshSyncConnection();
         return;
@@ -3398,6 +3545,7 @@ const APP_VERSION = "v15";
 
     document.getElementById("disconnect-sync-btn").addEventListener("click", () => {
       settings.syncKey = "";
+      getFileCloudState();
       saveSettings();
       dirtyNoteIds.clear();
       saveDirtyIds();
@@ -3736,14 +3884,77 @@ const APP_VERSION = "v15";
     window.addEventListener("orientationchange", scheduleWidgetBodyRefresh);
     initLocalBroadcast();
     bindEvents();
+    bindFileStorageSettings();
     renderAll();
     registerServiceWorker();
     initVersionCheck();
 
     await processIncomingUrlHash();
+    syncFilesInBackground();
     if (settings.syncKey && !syncCreds) {
       await refreshSyncConnection();
     }
+  }
+
+  function bindFileStorageSettings() {
+    const endpoint = document.getElementById("file-storage-url");
+    const code = document.getElementById("file-storage-code");
+    const status = document.getElementById("file-storage-status");
+    const connect = document.getElementById("connect-file-storage");
+    const generate = document.getElementById("generate-file-storage-code");
+    const disconnect = document.getElementById("disconnect-file-storage");
+    generate.addEventListener("click", async () => {
+      if (!hasWebCrypto()) {
+        status.textContent = "연결 코드를 만들려면 HTTPS가 필요합니다.";
+        return;
+      }
+      code.type = "text";
+      code.value = attachmentCloud.createCode();
+      const hash = await attachmentCloud.tokenHash(code.value);
+      status.textContent = `서버 설정 MEMO_ATTACHMENT_TOKEN_SHA256에 넣을 해시: ${hash}`;
+    });
+    connect.addEventListener("click", async () => {
+      const fileStorageUrl = endpoint.value.trim();
+      const fileStorageCode = code.value.replace(/\s+/g, "").toLowerCase();
+      connect.disabled = generate.disabled = disconnect.disabled = true;
+      status.textContent = "저장소를 확인하는 중입니다.";
+      try {
+        const syncKey = settings.syncKey;
+        const connection = await attachmentCloud.connect(fileStorageUrl, fileStorageCode, syncKey);
+        await connection.catalog();
+        if (settings.syncKey !== syncKey) throw new Error("메모 동기화 코드가 바뀌었습니다. 다시 연결해 주세요.");
+        Object.assign(settings, { fileStorageUrl, fileStorageCode });
+        saveSettings();
+        broadcastSettingsChange();
+        code.type = "password";
+        renderAll({ preserveActiveFocus: true });
+        syncPipContent();
+        status.textContent = "첨부 파일 저장소를 연결했습니다.";
+        syncFilesInBackground();
+      } catch (error) {
+        status.textContent = error instanceof TypeError ? "저장소 주소와 접속 권한을 확인해 주세요." : error.message;
+      } finally {
+        connect.disabled = generate.disabled = disconnect.disabled = false;
+      }
+    });
+    disconnect.addEventListener("click", () => {
+      settings.fileStorageUrl = settings.fileStorageCode = "";
+      saveSettings();
+      getFileCloudState();
+      broadcastSettingsChange();
+      endpoint.value = code.value = "";
+      code.type = "password";
+      status.textContent = "이 기기에서 첨부 파일 저장소 연결을 해제했습니다.";
+      renderAll({ preserveActiveFocus: true });
+      syncPipContent();
+    });
+    window.addEventListener("online", syncFilesInBackground);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") syncFilesInBackground();
+    });
+    setInterval(() => {
+      if (document.visibilityState === "visible") syncFilesInBackground();
+    }, 45_000);
   }
 
   init();

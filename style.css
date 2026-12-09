@@ -865,6 +865,10 @@ button {
   align-items: center;
 }
 
+.note-attachment-list li:has(.note-attachment-share) {
+  grid-template-columns: minmax(0, 1fr) repeat(3, auto);
+}
+
 .note-attachments .note-attachment-download {
   overflow: hidden;
   text-align: left;

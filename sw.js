@@ -2,13 +2,14 @@
 
 // 앱 버전. 새 버전을 배포할 때 app.js 의 APP_VERSION 과 같은 값으로 함께 올린다.
 // (app.js 가 이 파일을 받아 아래 VERSION 문자열을 읽고, 다르면 "새 버전" 안내를 띄운다)
-const VERSION = "v15";
+const VERSION = "v16";
 const CACHE_NAME = `my-memo-shell-${VERSION}`;
 const APP_SHELL = [
   "./",
   "./index.html",
   "./style.css",
   "./app.js",
+  "./attachment-cloud.js",
   "./manifest.json",
   "./icon.svg"
 ];
@@ -50,7 +51,7 @@ function fetchFresh(req) {
 
 self.addEventListener("fetch", (event) => {
   const req = event.request;
-  if (req.method !== "GET") return;
+  if (req.method !== "GET" || req.headers.has("authorization")) return;
 
   const url = new URL(req.url);
   // Only cache same-origin app shell files; never intercept sync relay requests

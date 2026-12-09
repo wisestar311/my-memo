@@ -192,6 +192,24 @@
 
         <!-- Advanced Relay Settings -->
         <details class="advanced-box">
+          <summary>첨부 파일 저장소</summary>
+          <div class="advanced-body">
+            <p class="help-text">같은 메모 동기화 코드와 저장소 연결 코드를 사용하는 기기에서 암호화된 파일을 받을 수 있습니다.</p>
+            <div class="input-row">
+              <input id="file-storage-url" type="url" aria-label="첨부 파일 API 주소" placeholder="https://…/api/attachments">
+            </div>
+            <div class="input-row">
+              <input id="file-storage-code" type="password" aria-label="저장소 연결 코드" placeholder="저장소 연결 코드" autocomplete="off" spellcheck="false">
+              <button id="connect-file-storage" class="btn btn-soft" type="button">연결</button>
+            </div>
+            <div class="action-row wrap">
+              <button id="generate-file-storage-code" class="btn btn-soft" type="button">연결 코드 만들기</button>
+              <button id="disconnect-file-storage" class="btn btn-soft" type="button">이 기기 연결 해제</button>
+            </div>
+            <p id="file-storage-status" class="help-text" role="status"></p>
+          </div>
+        </details>
+        <details class="advanced-box">
           <summary>고급 설정 (동기화 릴레이 서버)</summary>
           <div class="advanced-body">
             <p class="help-text">기본값은 공개 무료 서버(<code>https://ntfy.sh</code>)입니다. 개인 ntfy 서버를 운영 중이면 주소를 바꿀 수 있습니다.</p>
@@ -307,6 +325,7 @@
   <!-- Toast Notifications -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
+  <script src="attachment-cloud.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
