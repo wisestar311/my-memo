@@ -1,7 +1,7 @@
 "use strict";
 
 // 앱 버전. 새 버전을 배포할 때 sw.js 의 VERSION(→ CACHE_NAME)과 같은 값으로 함께 올린다.
-const APP_VERSION = "v11";
+const APP_VERSION = "v13";
 
 (() => {
   // ===== Constants =====
@@ -13,6 +13,9 @@ const APP_VERSION = "v11";
   const STORAGE_KEY = "mymemo_data_v1";
   const SETTINGS_KEY = "mymemo_settings_v1";
   const DIRTY_KEY = "mymemo_dirty_v1";
+  const BODY_HEIGHT_KEY_PREFIX = "mymemo_body_height_v1:";
+  const ATTACHMENT_NOTICE_KEY = "mymemo_attachment_change_v1";
+  const MAX_ATTACHMENT_BYTES = 1_000_000_000;
   const CHANNEL_NAME = "my-memo-local-sync-v1";
   const DEFAULT_RELAY = "https://ntfy.sh";
   const COLORS = ["yellow", "pink", "mint", "sky", "lavender", "peach"];
@@ -383,6 +386,10 @@ const APP_VERSION = "v11";
     window.addEventListener("storage", (ev) => {
       if (ev.key === STORAGE_KEY) {
         reloadStateFromStorage();
+      } else if (ev.key?.startsWith(BODY_HEIGHT_KEY_PREFIX)) {
+        applyStoredBodyHeight(ev.key.slice(BODY_HEIGHT_KEY_PREFIX.length));
+      } else if (ev.key === ATTACHMENT_NOTICE_KEY && ev.newValue) {
+        refreshAttachmentPanels(ev.newValue.slice(ev.newValue.indexOf(":") + 1));
       } else if (ev.key === SETTINGS_KEY) {
         settings = loadSettings();
         applyTheme();
@@ -1669,6 +1676,7 @@ const APP_VERSION = "v11";
 
   function autoResizeTextarea(el) {
     if (!el) return;
+    if (el.parentElement.classList.contains("has-custom-body-height")) return;
     // 자유 보드: 카드 크기에 맞춰 채우므로 손대지 않는다
     if (el.closest(".view-board")) return;
     if (el.closest(".widget-single-wrap, .widget-pinned-list")) {
@@ -1698,6 +1706,314 @@ const APP_VERSION = "v11";
   function scheduleWidgetBodyRefresh() {
     clearTimeout(widgetBodyResizeTimer);
     widgetBodyResizeTimer = setTimeout(refreshWidgetBodyHeights, 120);
+  }
+
+  function loadBodyHeight(noteId) {
+    try {
+      const height = Number(localStorage.getItem(BODY_HEIGHT_KEY_PREFIX + noteId));
+      return Number.isFinite(height) && height > 0 ? height : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function setBodyHeight(body, height) {
+    const content = body.parentElement;
+    content.classList.toggle("has-custom-body-height", height !== null);
+    if (height !== null) {
+      body.style.height = `${height}px`;
+    } else {
+      body.style.height = "";
+      autoResizeTextarea(body);
+    }
+  }
+
+  function applyStoredBodyHeight(noteId) {
+    const height = loadBodyHeight(noteId);
+    const pipWin = ui.activePip?.win;
+    const docs = pipWin && !pipWin.closed ? [document, pipWin.document] : [document];
+    for (const doc of docs) {
+      for (const divider of doc.querySelectorAll(".note-body-divider")) {
+        if (divider.closest(".note-card").dataset.id === noteId) {
+          const body = divider.previousElementSibling;
+          setBodyHeight(body, height);
+        }
+      }
+    }
+  }
+
+  function createBodyDivider(noteId, body) {
+    const doc = body.ownerDocument;
+    const divider = doc.createElement("div");
+    divider.className = "note-body-divider";
+    divider.tabIndex = 0;
+    divider.setAttribute("role", "separator");
+    divider.setAttribute("aria-orientation", "horizontal");
+    divider.setAttribute("aria-label", "메모 내용과 체크리스트 크기 조절");
+    body.id = randomId("note-body");
+    divider.setAttribute("aria-controls", body.id);
+
+    const measure = () => Math.round(body.getBoundingClientRect().height);
+    const updateAria = () => {
+      const style = doc.defaultView.getComputedStyle(body);
+      const current = measure();
+      divider.setAttribute("aria-valuemin", String(Math.min(current, parseFloat(style.minHeight) || 32)));
+      divider.setAttribute("aria-valuemax", String(Math.max(current, parseFloat(style.maxHeight) || doc.defaultView.innerHeight)));
+      divider.setAttribute("aria-valuenow", String(current));
+    };
+    const save = () => {
+      try {
+        localStorage.setItem(BODY_HEIGHT_KEY_PREFIX + noteId, String(measure()));
+      } catch {
+        return;
+      }
+      applyStoredBodyHeight(noteId);
+    };
+
+    const savedHeight = loadBodyHeight(noteId);
+    if (savedHeight !== null) setBodyHeight(body, savedHeight);
+    doc.defaultView.requestAnimationFrame(() => {
+      autoResizeTextarea(body);
+      updateAria();
+    });
+    divider.addEventListener("focus", updateAria);
+    divider.addEventListener("keydown", (e) => {
+      const step = e.shiftKey ? 24 : 8;
+      const current = measure();
+      const heights = { ArrowUp: current - step, ArrowDown: current + step, Home: 0, End: doc.defaultView.innerHeight };
+      if (!Object.hasOwn(heights, e.key)) return;
+      e.preventDefault();
+      setBodyHeight(body, heights[e.key]);
+      save();
+      updateAria();
+    });
+
+    let drag = null;
+    divider.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || drag) return;
+      e.preventDefault();
+      divider.focus({ preventScroll: true });
+      divider.setPointerCapture(e.pointerId);
+      drag = { pointerId: e.pointerId, y: e.clientY, height: measure(), changed: false };
+    });
+    divider.addEventListener("pointermove", (e) => {
+      if (drag?.pointerId !== e.pointerId || (!drag.changed && drag.y === e.clientY)) return;
+      const height = Math.max(0, drag.height + e.clientY - drag.y);
+      setBodyHeight(body, height);
+      drag.changed = true;
+      updateAria();
+    });
+    divider.addEventListener("pointerup", (e) => {
+      if (drag?.pointerId !== e.pointerId) return;
+      if (drag.changed) save();
+      drag = null;
+      updateAria();
+    });
+    divider.addEventListener("lostpointercapture", (e) => {
+      if (drag?.pointerId !== e.pointerId) return;
+      if (drag.changed) setBodyHeight(body, loadBodyHeight(noteId));
+      drag = null;
+      updateAria();
+    });
+    return divider;
+  }
+
+  // 파일 원본은 메모의 JSON과 분리해 저장하고 다운로드할 때만 읽는다.
+  let attachmentDatabase;
+  function openAttachmentDatabase() {
+    if (!attachmentDatabase) {
+      attachmentDatabase = new Promise((resolve, reject) => {
+        const request = indexedDB.open("mymemo_attachments", 1);
+        request.onupgradeneeded = () => {
+          const database = request.result;
+          database.createObjectStore("metadata", { keyPath: "id" }).createIndex("noteId", "noteId");
+          database.createObjectStore("files");
+        };
+        request.onsuccess = () => {
+          const database = request.result;
+          database.onclose = () => { attachmentDatabase = null; };
+          database.onversionchange = () => {
+            database.close();
+            attachmentDatabase = null;
+          };
+          resolve(database);
+        };
+        request.onerror = () => reject(request.error);
+      }).catch((error) => {
+        attachmentDatabase = null;
+        throw error;
+      });
+    }
+    return attachmentDatabase;
+  }
+
+  async function attachmentTransaction(stores, mode, action) {
+    const database = await openAttachmentDatabase();
+    return new Promise((resolve, reject) => {
+      const transaction = database.transaction(stores, mode);
+      transaction.onabort = () => reject(transaction.error);
+      let request;
+      transaction.oncomplete = () => resolve(request?.result);
+      try {
+        request = action(transaction);
+      } catch (error) {
+        transaction.abort();
+        reject(error);
+      }
+    });
+  }
+
+  function refreshAttachmentPanels(noteId) {
+    const pipWin = ui.activePip?.win;
+    const docs = pipWin && !pipWin.closed ? [document, pipWin.document] : [document];
+    for (const doc of docs) {
+      for (const panel of doc.querySelectorAll(".note-attachments")) {
+        if (panel.closest(".note-card").dataset.id === noteId) {
+          panel.dispatchEvent(new doc.defaultView.Event("attachments-changed"));
+        }
+      }
+    }
+  }
+
+  function notifyAttachmentsChanged(noteId) {
+    refreshAttachmentPanels(noteId);
+    try {
+      localStorage.setItem(ATTACHMENT_NOTICE_KEY, `${randomId("files")}:${noteId}`);
+    } catch {
+      // 현재 탭의 파일 저장은 이미 완료됐다.
+    }
+  }
+
+  function formatAttachmentSize(bytes) {
+    const unit = bytes >= 1_000_000 ? "MB" : bytes >= 1_000 ? "KB" : "B";
+    const divisor = unit === "MB" ? 1_000_000 : unit === "KB" ? 1_000 : 1;
+    return `${(bytes / divisor).toLocaleString("ko-KR", { maximumFractionDigits: 1 })} ${unit}`;
+  }
+
+  function createAttachmentPanel(noteId, doc) {
+    const panel = doc.createElement("section");
+    panel.className = "note-attachments";
+    panel.setAttribute("aria-label", "첨부 파일");
+
+    const input = doc.createElement("input");
+    input.type = "file";
+    input.multiple = true;
+    input.hidden = true;
+
+    const add = doc.createElement("button");
+    add.type = "button";
+    add.textContent = "+ 파일 첨부";
+    add.title = "파일당 최대 1GB";
+    add.addEventListener("click", () => input.click());
+    const list = doc.createElement("ul");
+    list.className = "note-attachment-list";
+    list.hidden = true;
+    const status = doc.createElement("p");
+    status.className = "note-attachment-status";
+    status.setAttribute("role", "status");
+    panel.append(add, input, status, list);
+
+    let loadSequence = 0;
+    async function refresh() {
+      const sequence = ++loadSequence;
+      try {
+        const records = await attachmentTransaction("metadata", "readonly", (transaction) =>
+          transaction.objectStore("metadata").index("noteId").getAll(noteId));
+        if (sequence !== loadSequence) return;
+        records.sort((a, b) => a.createdAt - b.createdAt);
+        list.replaceChildren(...records.map(buildRow));
+        list.hidden = records.length === 0;
+      } catch {
+        if (sequence === loadSequence) status.textContent = "첨부 파일을 불러올 수 없습니다.";
+      }
+    }
+
+    function buildRow(record) {
+      const row = doc.createElement("li");
+      const download = doc.createElement("button");
+      download.type = "button";
+      download.className = "note-attachment-download";
+      download.textContent = record.name;
+      download.title = `${record.name} 다운로드`;
+      download.addEventListener("click", async () => {
+        try {
+          const file = await attachmentTransaction("files", "readonly", (transaction) =>
+            transaction.objectStore("files").get(record.id));
+          if (!file) {
+            status.textContent = "파일이 이미 삭제되었습니다.";
+            refresh();
+            return;
+          }
+          const url = URL.createObjectURL(file);
+          const link = doc.createElement("a");
+          link.href = url;
+          link.download = record.name;
+          panel.appendChild(link);
+          link.click();
+          link.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 60_000);
+        } catch {
+          status.textContent = "파일을 다운로드할 수 없습니다.";
+        }
+      });
+      const size = doc.createElement("span");
+      size.textContent = formatAttachmentSize(record.size);
+      const remove = doc.createElement("button");
+      remove.type = "button";
+      remove.textContent = "삭제";
+      remove.setAttribute("aria-label", `${record.name} 삭제`);
+      remove.addEventListener("click", async () => {
+        remove.disabled = true;
+        try {
+          await attachmentTransaction(["metadata", "files"], "readwrite", (transaction) => {
+            transaction.objectStore("metadata").delete(record.id);
+            transaction.objectStore("files").delete(record.id);
+          });
+          status.textContent = "첨부 파일을 삭제했습니다.";
+          notifyAttachmentsChanged(noteId);
+          if (doc.activeElement === remove) add.focus();
+        } catch {
+          remove.disabled = false;
+          status.textContent = "첨부 파일을 삭제할 수 없습니다.";
+        }
+      });
+      row.append(download, size, remove);
+      return row;
+    }
+
+    input.addEventListener("change", async () => {
+      const files = Array.from(input.files);
+      input.value = "";
+      if (files.length === 0) return;
+      if (files.some((file) => file.size > MAX_ATTACHMENT_BYTES)) {
+        status.textContent = "파일 한 개의 최대 크기는 1GB입니다. 1GB 이하 파일을 선택해 주세요.";
+        return;
+      }
+      add.disabled = true;
+      status.textContent = "파일을 저장하는 중입니다.";
+      try {
+        await attachmentTransaction(["metadata", "files"], "readwrite", (transaction) => {
+          const metadata = transaction.objectStore("metadata");
+          const fileStore = transaction.objectStore("files");
+          for (const file of files) {
+            const id = randomId("file");
+            fileStore.add(file, id);
+            metadata.add({ id, noteId, name: file.name, size: file.size, createdAt: Date.now() });
+          }
+        });
+        status.textContent = `파일 ${files.length}개를 저장했습니다.`;
+        notifyAttachmentsChanged(noteId);
+      } catch (error) {
+        status.textContent = error?.name === "QuotaExceededError"
+          ? "브라우저의 저장 공간이 부족해 파일을 저장할 수 없습니다."
+          : "파일을 저장할 수 없습니다. 브라우저의 저장 공간과 설정을 확인해 주세요.";
+      } finally {
+        add.disabled = false;
+      }
+    });
+    panel.addEventListener("attachments-changed", refresh);
+    refresh();
+    return panel;
   }
 
   function createNoteCard(note, { isBoard = false, isWidget = false, isPip = false, showSyncDot = false, ownerDoc = document } = {}) {
@@ -1882,7 +2198,8 @@ const APP_VERSION = "v11";
     content.append(titleInput, bodyInput);
 
     // Checklist section (rendered if note has items)
-    if (Array.isArray(note.items) && note.items.length > 0) {
+    const hasChecklist = Array.isArray(note.items) && note.items.length > 0;
+    if (hasChecklist) {
       const listWrap = ownerDoc.createElement("div");
       listWrap.className = "note-checklist";
 
@@ -1959,8 +2276,9 @@ const APP_VERSION = "v11";
       });
       listWrap.appendChild(addMoreBtn);
 
-      content.appendChild(listWrap);
+      content.append(createBodyDivider(note.id, bodyInput), listWrap);
     }
+    content.appendChild(createAttachmentPanel(note.id, ownerDoc));
 
     // Footer
     const footer = ownerDoc.createElement("div");
@@ -1990,9 +2308,8 @@ const APP_VERSION = "v11";
       attachBoardDragAndResize(card, header, resizeHandle, note.id);
     }
 
-    // 붙인 뒤 본문 높이 맞추기: 그리드(끝없이 늘어남)와 위젯·PiP(상한 있음). 자유 보드는 제외.
-    // PiP 카드는 그 창의 requestAnimationFrame 을 쓴다(본 창이 가려져 멈춰 있어도 동작).
-    if (!isBoard) {
+    // 구분선이 없는 카드도 붙인 뒤 본문의 기본 높이를 맞춘다. 자유 보드는 CSS로 채운다.
+    if (!isBoard && !hasChecklist) {
       const raf = (ownerDoc.defaultView || window).requestAnimationFrame || requestAnimationFrame;
       raf(() => autoResizeTextarea(bodyInput));
     }

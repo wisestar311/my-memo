@@ -701,18 +701,64 @@ button {
   opacity: 0.42;
 }
 
+.note-body-divider {
+  display: grid;
+  place-items: center;
+  flex: 0 0 24px;
+  color: var(--note-ink);
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
+  border-radius: 3px;
+  background: linear-gradient(currentColor, currentColor) center / 100% 1px no-repeat;
+  opacity: 0.4;
+}
+
+.note-body-divider::after {
+  content: "";
+  width: 32px;
+  height: 5px;
+  border-radius: 4px;
+  background: currentColor;
+}
+
+.note-body-divider:is(:hover, :focus-visible) {
+  opacity: 0.85;
+}
+
+.note-body-divider:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}
+
+.view-board .note-card {
+  container-type: size;
+}
+
+.note-content.has-custom-body-height > .note-body {
+  flex: 0 0 auto;
+  min-height: 32px;
+  max-height: max(32px, 70vh);
+  max-height: max(32px, 70dvh);
+  overflow-y: auto;
+}
+
+/* 카드가 고정 높이면 머리글과 체크리스트 첫 줄을 위한 공간을 남긴다. */
+.view-board .has-custom-body-height > .note-body {
+  max-height: max(32px, calc(100cqh - 100px - 5em));
+}
+
+.widget-single-wrap .has-custom-body-height > .note-body {
+  max-height: max(32px, calc(100vh - 80px - 5em));
+  max-height: max(32px, calc(100dvh - 80px - 5em));
+}
+
 /* Checklist inside Post-it */
 .note-checklist {
   display: flex;
   flex-direction: column;
+  flex-shrink: 0;
   gap: 5px;
-  margin-top: 4px;
-  padding-top: 6px;
-  border-top: 1px dashed rgba(0, 0, 0, 0.14);
-}
-
-:root[data-theme="dark"] .note-checklist {
-  border-top-color: rgba(255, 255, 255, 0.16);
 }
 
 .check-row {
@@ -774,6 +820,66 @@ button {
 
 .add-check-btn:hover {
   opacity: 1;
+}
+
+.note-attachments {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+  flex-shrink: 0;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.note-attachments button {
+  min-height: 28px;
+  padding: 2px 5px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.note-attachments button:is(:hover, :focus-visible) {
+  background: var(--note-head);
+}
+
+.note-attachments button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.note-attachment-list {
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.note-attachment-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 4px;
+  align-items: center;
+}
+
+.note-attachments .note-attachment-download {
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-decoration: underline;
+}
+
+.note-attachment-status {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.note-attachment-status:empty {
+  margin: -4px 0 0;
 }
 
 /* Note Footer */
@@ -1068,13 +1174,8 @@ button {
   max-height: max(3em, min(9em, 35dvh));
   overflow-y: auto;
 }
-/* 체크리스트는 본문 바로 아래에 붙고 줄어들지 않는다(잘리지 않게). 남는 공간은 그 아래 빈 포스트잇 색. */
-:is(.widget-single-wrap, .widget-pinned-list) .note-checklist {
-  flex-shrink: 0;
-}
 :is(.widget-single-wrap, .widget-pinned-list) .note-checklist {
   gap: calc(4px * var(--widget-font-scale));
-  padding-top: calc(5px * var(--widget-font-scale));
 }
 :is(.widget-single-wrap, .widget-pinned-list) .check-row {
   gap: calc(6px * var(--widget-font-scale));
