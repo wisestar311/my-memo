@@ -1,7 +1,124 @@
 "use strict";
 
 // 앱 버전. 새 버전을 배포할 때 sw.js 의 VERSION(→ CACHE_NAME)과 같은 값으로 함께 올린다.
-const APP_VERSION = "v13";
+const APP_VERSION = "v15";
+
+const attachmentCloud = (() => {
+  const chunkBytes = 3_000_000;
+  const maxBytes = 1_000_000_000;
+  const fileId = /^[a-zA-Z0-9_-]{1,100}$/;
+  const encoder = new TextEncoder();
+  const hex = (bytes) => Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const hash = (text) => crypto.subtle.digest("SHA-256", encoder.encode(text));
+
+  function endpointUrl(value) {
+    const url = new URL(value);
+    const isLocal = url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
+    if ((!isLocal && url.protocol !== "https:") || url.username || url.password || url.search || url.hash) {
+      throw new Error("올바른 HTTPS 저장소 주소를 입력해 주세요.");
+    }
+    return url;
+  }
+
+  async function connect(endpoint, code, syncKey) {
+    const url = endpointUrl(endpoint);
+    if (!/^[a-f0-9]{128}$/.test(code) || !syncKey) throw new Error("저장소 연결 코드와 메모 동기화 코드가 필요합니다.");
+    const token = code.slice(0, 64);
+    const secret = code.slice(64);
+    const namespace = await hash(`my-memo-file-room-v1:${secret}:${syncKey}`);
+    const room = hex(namespace);
+    const keyBytes = await hash(`my-memo-file-cipher-v1:${secret}:${syncKey}`);
+    const key = await crypto.subtle.importKey("raw", keyBytes, "AES-GCM", false, ["encrypt", "decrypt"]);
+
+    function cipherOptions(iv, id, part) {
+      return { name: "AES-GCM", iv, additionalData: encoder.encode(`v1:${room}:${id}:${part ?? "manifest"}`) };
+    }
+
+    async function encrypt(data, id, part) {
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const payload = await crypto.subtle.encrypt(cipherOptions(iv, id, part), key, data);
+      return new Blob([iv, payload]);
+    }
+
+    async function decrypt(response, id, part) {
+      const encrypted = new Uint8Array(await response.arrayBuffer());
+      return crypto.subtle.decrypt(cipherOptions(encrypted.subarray(0, 12), id, part), key, encrypted.subarray(12));
+    }
+
+    async function request(method, { id, part, cursor, body, signal, allowMissing = false } = {}) {
+      const target = new URL(url);
+      target.searchParams.set("room", room);
+      if (id !== undefined) target.searchParams.set("file", id);
+      if (part !== undefined) target.searchParams.set("part", part);
+      if (cursor) target.searchParams.set("cursor", cursor);
+      const headers = { Authorization: `Bearer ${token}` };
+      if (body) headers["Content-Type"] = "application/octet-stream";
+      const response = await fetch(target, {
+        method, headers, body, signal, cache: "no-store", credentials: "omit", redirect: "error"
+      });
+      if (response.status === 401 || response.status === 403) throw new Error("저장소가 연결 코드를 허용하지 않았습니다.");
+      if (allowMissing && response.status === 404) return null;
+      if (!response.ok) throw new Error(`저장소에 연결할 수 없습니다 (HTTP ${response.status}).`);
+      return response;
+    }
+
+    async function catalog(previous = new Map(), signal) {
+      const records = new Map();
+      const seenCursors = new Set();
+      let cursor;
+      do {
+        const page = await (await request("GET", { cursor, signal })).json();
+        for (const id of page.ids) {
+          if (!fileId.test(id)) continue;
+          let record = previous.get(id);
+          if (!record) {
+            const response = await request("GET", { id, signal, allowMissing: true });
+            if (!response) continue;
+            record = JSON.parse(new TextDecoder().decode(await decrypt(response, id)));
+            if (record.id !== id || typeof record.noteId !== "string" || typeof record.name !== "string" ||
+                !Number.isSafeInteger(record.size) || record.size < 0 || record.size > maxBytes ||
+                !Number.isFinite(record.createdAt)) throw new Error("첨부 정보가 올바르지 않습니다.");
+          }
+          records.set(id, record);
+        }
+        cursor = page.cursor;
+        if (cursor && seenCursors.has(cursor)) throw new Error("첨부 목록을 불러올 수 없습니다.");
+        seenCursors.add(cursor);
+      } while (cursor);
+      return records;
+    }
+
+    async function upload(record, file, signal, progress) {
+      const { id, noteId, name, createdAt } = record;
+      const size = file.size;
+      if (!fileId.test(id) || size > maxBytes) throw new Error("첨부할 수 없는 파일입니다.");
+      for (let offset = 0; offset < size; offset += chunkBytes) {
+        const part = offset / chunkBytes;
+        const plain = await file.slice(offset, offset + chunkBytes).arrayBuffer();
+        await request("PUT", { id, part, body: await encrypt(plain, id, part), signal });
+        progress(Math.min(size, offset + chunkBytes));
+      }
+      const body = await encrypt(encoder.encode(JSON.stringify({ id, noteId, name, size, createdAt })), id);
+      await request("PUT", { id, body, signal });
+    }
+
+    async function download(record, signal) {
+      const { id, size } = record;
+      const parts = [];
+      for (let offset = 0; offset < size; offset += chunkBytes) {
+        const part = offset / chunkBytes;
+        const plain = await decrypt(await request("GET", { id, part, signal }), id, part);
+        if (plain.byteLength !== Math.min(chunkBytes, size - offset)) throw new Error("첨부 파일이 손상되었습니다.");
+        parts.push(new Blob([plain]));
+      }
+      return new Blob(parts, { type: "application/octet-stream" });
+    }
+
+    return { catalog, upload, download };
+  }
+
+  return { connect, maxBytes };
+})();
 
 (() => {
   // ===== Constants =====
@@ -52,13 +169,13 @@ const APP_VERSION = "v13";
   }
 
   // 시작 화면 결정: ?widget=... 이 있으면 그 위젯, ?app=board 면 전체 보드.
-  // 둘 다 없고 설치 앱으로 실행 중이면(iOS 처럼 start_url 을 무시하는 경우 포함) 고정 메모 위젯으로 시작.
+  // 기본 화면은 설치 여부와 관계없이 체크리스트.
   function resolveLaunchWidgetMode() {
     const params = new URLSearchParams(window.location.search);
     const widget = params.get("widget");
     if (widget) return widget;
     if (params.get("app") === "board") return null;
-    return isInstalledApp() ? "pinned" : null;
+    return null;
   }
 
   const WIDGET_URL = "index.html?widget=pinned";
@@ -213,7 +330,7 @@ const APP_VERSION = "v13";
         items: [
           { id: "welcome-intro-c1", text: "상단 '로컬 저장' 버튼에서 동기화 코드 만들기", done: false },
           { id: "welcome-intro-c2", text: "포스트잇 위 ⧉ 버튼으로 바탕화면 플로팅 위젯 띄우기", done: false },
-          { id: "welcome-intro-c3", text: "자유 보드에서 포스트잇 드래그해서 배치해 보기", done: false }
+          { id: "welcome-intro-c3", text: "메모 탭에서 제목을 눌러 본문 보기", done: false }
         ],
         color: "yellow",
         pinned: true,
@@ -426,23 +543,21 @@ const APP_VERSION = "v13";
 
   // ===== Theme =====
   function getEffectiveTheme() {
-    if (settings.theme === "dark" || settings.theme === "light") return settings.theme;
+    if (["light", "sepia", "dark"].includes(settings.theme)) return settings.theme;
     return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
   }
 
   function applyTheme() {
     const theme = getEffectiveTheme();
     document.documentElement.dataset.theme = theme;
-    const icon = document.getElementById("theme-icon");
-    if (icon) icon.textContent = theme === "dark" ? "☀️" : "🌙";
+    document.getElementById("theme-select").value = settings.theme;
     if (ui.activePip && ui.activePip.win && !ui.activePip.win.closed) {
       ui.activePip.win.document.documentElement.dataset.theme = theme;
     }
   }
 
-  function toggleTheme() {
-    const current = getEffectiveTheme();
-    settings.theme = current === "dark" ? "light" : "dark";
+  function changeTheme(event) {
+    settings.theme = event.target.value;
     saveSettings();
     applyTheme();
     broadcastSettingsChange();
@@ -733,6 +848,10 @@ const APP_VERSION = "v13";
       ...overrides
     };
 
+    if (!ui.widgetMode) {
+      page = note.items.length ? "tasks" : "notes";
+      selection[page] = id;
+    }
     state.notes[id] = note;
     persistState({ changedNoteId: id });
     scheduleNotePush(id, 400);
@@ -996,6 +1115,7 @@ const APP_VERSION = "v13";
   }
 
   async function refreshSyncConnection({ isNewJoin = false } = {}) {
+    if (fileRoom !== settings.syncKey) disconnectFiles();
     closeEventSource();
     syncCreds = null;
 
@@ -1539,9 +1659,200 @@ const APP_VERSION = "v13";
     card.style.zIndex = "";
   }
 
+  const byId = id => document.getElementById(id);
+  let page = "tasks";
+  const selection = { tasks: null, notes: null };
+
+  function pageNotes() {
+    const all = getFilteredNotes();
+    return page === "tasks" ? all.filter(n => n.items?.length || n.id === selection.tasks) : all;
+  }
+
+  function newEntry() {
+    ui.search = "";
+    ui.colorFilter = "all";
+    ui.pinnedOnly = false;
+    byId("search-input").value = "";
+    byId("search-clear").classList.add("hidden");
+    updateFilterButtonsUI();
+    createNote(page === "tasks" ? { items: [{ id: randomId("c"), text: "", done: false, indent: 0 }] } : {});
+  }
+
+  function renderTitles(choices) {
+    const list = byId("titles");
+    const select = byId("task-switch");
+    const scroll = list.scrollTop;
+    list.replaceChildren();
+    select.replaceChildren();
+    for (const note of choices) {
+      const title = note.title.trim() || note.body.trim().split("\n")[0].slice(0, 60) ||
+        note.items?.[0]?.text || "제목 없음";
+      if (page === "tasks") {
+        select.add(new Option(title, note.id, false, selection.tasks === note.id));
+      } else if (page === "notes") {
+        const button = document.createElement("button");
+        button.textContent = title;
+        button.setAttribute("aria-pressed", String(selection.notes === note.id));
+        button.onclick = () => {
+          selection.notes = note.id;
+          renderAll();
+          byId("notes-container").querySelector(".note-title")?.focus();
+        };
+        list.append(button);
+      }
+    }
+    list.scrollTop = scroll;
+  }
+
+  function renderNavigation(choices) {
+    const files = page === "files";
+    byId("app-shell").classList.toggle("files-open", files);
+    byId("files").classList.toggle("hidden", !files);
+    byId("workspace").classList.toggle("hidden", files);
+    byId("workspace").classList.toggle("reading", page === "notes");
+    for (const button of byId("sections").children) {
+      button.setAttribute("aria-pressed", String(button.dataset.page === page));
+    }
+    if (files) return;
+    if (!choices.some(n => n.id === selection[page])) {
+      selection[page] = page === "tasks" ? choices[0]?.id : null;
+    }
+    byId("task-switch").classList.toggle("hidden", page !== "tasks" || !choices.length);
+    renderTitles(choices);
+  }
+
+  let storage = null;
+  let fileRoom = null;
+  let records = new Map();
+  let pending = null;
+
+  function fileControls() {
+    for (const id of ["upload", "refresh"]) byId(id).disabled = !storage || !!pending;
+    byId("disconnect-files").disabled = !storage && !pending;
+    byId("connect-files").querySelector("button").disabled = !!pending;
+    byId("catalog").inert = !!pending;
+  }
+
+  function disconnectFiles() {
+    pending?.abort();
+    pending = storage = fileRoom = null;
+    records.clear();
+    byId("catalog").replaceChildren();
+    byId("access").value = "";
+    byId("connection").open = true;
+    byId("transfer").textContent = "저장소를 연결하면 파일 목록이 표시됩니다.";
+    fileControls();
+  }
+
+  async function transfer(message, action) {
+    if (pending) return;
+    const controller = new AbortController();
+    pending = controller;
+    fileControls();
+    const status = byId("transfer");
+    status.textContent = message;
+    try {
+      await action(controller.signal, status);
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        status.textContent = error.name === "OperationError" ? "복호화 실패 · 연결 코드와 파일을 확인하세요." :
+          "전송 실패 · " + error.message;
+      }
+    } finally {
+      if (pending === controller) {
+        pending = null;
+        fileControls();
+      }
+    }
+  }
+
+  async function loadFiles(signal, status, client = storage) {
+    const next = await client.catalog(records, signal);
+    signal.throwIfAborted();
+    records = next;
+    const list = byId("catalog");
+    list.replaceChildren();
+    for (const record of [...records.values()].sort((a,b) => b.createdAt - a.createdAt)) {
+      const button = document.createElement("button");
+      button.textContent = record.name + " · " + record.size.toLocaleString() + " B ↓";
+      button.onclick = () => transfer("다운로드 중…", async (signal, status) => {
+        const blob = await storage.download(record, signal);
+        signal.throwIfAborted();
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(blob);
+        link.download = record.name;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+        status.textContent = "다운로드 요청 완료";
+      });
+      list.append(button);
+    }
+    status.textContent = records.size ? records.size + "개 · 파일명을 눌러 다운로드하세요." : "연결됨 · 파일이 없습니다.";
+  }
+
+  function refreshFiles() {
+    if (storage && !pending) transfer("파일 목록 확인 중…", loadFiles);
+  }
+
+  function bindWorkspace() {
+    for (const button of byId("sections").children) {
+      button.onclick = () => {
+        if (!state.notes[selection.tasks]?.items?.length) selection.tasks = null;
+        page = button.dataset.page;
+        renderAll();
+        if (page === "files") refreshFiles();
+      };
+    }
+    byId("task-switch").onchange = e => {
+      selection.tasks = e.target.value;
+      renderAll();
+    };
+    byId("connect-files").onsubmit = e => {
+      e.preventDefault();
+      if (pending) return;
+      const code = byId("access").value.trim();
+      disconnectFiles();
+      fileRoom = settings.syncKey;
+      transfer("연결 중…", async (signal, status) => {
+        const client = await attachmentCloud.connect(byId("endpoint").value.trim(), code, fileRoom);
+        signal.throwIfAborted();
+        await loadFiles(signal, status, client);
+        storage = client;
+        byId("connection").open = false;
+      });
+    };
+    byId("disconnect-files").onclick = disconnectFiles;
+    byId("refresh").onclick = refreshFiles;
+    byId("upload").onclick = () => byId("pick").click();
+    byId("pick").onchange = e => {
+      const file = e.target.files[0];
+      e.target.value = "";
+      if (!file || !storage || pending) return;
+      if (file.size > attachmentCloud.maxBytes) {
+        byId("transfer").textContent = "파일당 1 GB까지 업로드할 수 있습니다.";
+        return;
+      }
+      transfer("업로드 중…", async (signal, status) => {
+        const record = { id: randomId("f"), name: file.name, noteId: "", createdAt: Date.now() };
+        await storage.upload(record, file, signal, bytes => {
+          if (!signal.aborted) status.textContent = "업로드 중 " + Math.floor(bytes / file.size * 100) + "%";
+        });
+        signal.throwIfAborted();
+        await loadFiles(signal, status);
+      });
+    };
+    setInterval(() => {
+      if (page === "files" && !document.hidden && navigator.onLine) refreshFiles();
+    }, 60000);
+  }
+
   function updateNoteCount() {
     const noteCount = document.getElementById("note-count");
-    if (noteCount && !ui.widgetMode) noteCount.textContent = `${getFilteredNotes().length}개`;
+    if (noteCount && !ui.widgetMode) {
+      const choices = pageNotes();
+      noteCount.textContent = choices.length + "개";
+      renderTitles(choices);
+    }
   }
 
   function renderAll({ preserveActiveFocus = false, changedNoteIds = null } = {}) {
@@ -1555,23 +1866,16 @@ const APP_VERSION = "v13";
     const emptyState = document.getElementById("empty-state");
     const emptyMsg = document.getElementById("empty-message");
     const noteCount = document.getElementById("note-count");
-    const arrangeBtn = document.getElementById("arrange-board-btn");
-
-    // 좁은 화면의 자유 보드는 저장 좌표를 건드리지 않고 한 줄로 쌓아서(그리드 배치) 보여 준다.
-    const boardMode = settings.viewMode === "board";
-    const isBoard = boardMode && !isNarrowScreen();
-    workspace.classList.toggle("view-board", isBoard);
-    workspace.classList.toggle("view-grid", !isBoard);
-    document.getElementById("view-grid-btn").classList.toggle("active", !boardMode);
-    document.getElementById("view-board-btn").classList.toggle("active", boardMode);
-    arrangeBtn.classList.toggle("hidden", !isBoard);
-
-    const notes = getFilteredNotes();
-    if (boardMode && !isBoard) {
-      // 보드에서 배치한 순서(위→아래, 왼→오른쪽)대로 쌓는다
-      notes.sort((a, b) => (a.y || 0) - (b.y || 0) || (a.x || 0) - (b.x || 0));
+    const choices = pageNotes();
+    noteCount.textContent = choices.length + "개";
+    renderNavigation(choices);
+    if (page === "files") return;
+    const notes = choices.filter(n => n.id === selection[page]);
+    if (!notes.length && choices.length) {
+      container.replaceChildren();
+      emptyState.classList.add("hidden");
+      return;
     }
-    noteCount.textContent = `${notes.length}개`;
 
     // 입력 중인 카드 하나만 그대로 두고 나머지는 추가·삭제·갱신한다.
     let keepCard = null;
@@ -1580,7 +1884,7 @@ const APP_VERSION = "v13";
       const editing = getEditingCard(document, false);
       if (editing && editing.parentElement === container) {
         keepCard = editing;
-        layoutChanged = Boolean(editing.querySelector(".note-resize-handle")) !== isBoard;
+        layoutChanged = Boolean(editing.querySelector(".note-resize-handle"));
       }
     }
     updateDeferredRender(keepCard, changedNoteIds, layoutChanged);
@@ -1589,7 +1893,7 @@ const APP_VERSION = "v13";
       container.innerHTML = "";
       emptyState.classList.remove("hidden");
       const hasFilter = ui.search || ui.colorFilter !== "all" || ui.pinnedOnly;
-      emptyMsg.textContent = hasFilter ? "조건에 맞는 포스트잇이 없습니다." : "아직 포스트잇이 없습니다.";
+      emptyMsg.textContent = hasFilter ? "조건에 맞는 포스트잇이 없습니다." : "표시할 항목이 없습니다.";
       container.style.minHeight = "";
       container.style.minWidth = "";
       return;
@@ -1600,33 +1904,13 @@ const APP_VERSION = "v13";
     reconcileCards(
       container,
       notes,
-      (note) => {
-        const card = createNoteCard(note, { isBoard, ownerDoc: document });
-        if (isBoard) positionBoardCard(card, note);
-        return card;
-      },
+      note => createNoteCard(note, { ownerDoc: document }),
       keepCard
     );
 
     const keptNote = keepCard ? state.notes[keepCard.dataset.id] : null;
     if (keepCard && keptNote) {
       syncCardFields(keepCard, keptNote, document.activeElement);
-      if (isBoard) positionBoardCard(keepCard, keptNote);
-      else clearBoardPosition(keepCard);
-    }
-
-    if (isBoard) {
-      let maxBottom = 600;
-      let maxRight = 800;
-      for (const note of keptNote ? notes.concat(keptNote) : notes) {
-        maxBottom = Math.max(maxBottom, (note.y || 28) + (note.h || 244) + 120);
-        maxRight = Math.max(maxRight, (note.x || 28) + (note.w || 276) + 80);
-      }
-      container.style.minHeight = `${maxBottom}px`;
-      container.style.minWidth = `${maxRight}px`;
-    } else {
-      container.style.minHeight = "";
-      container.style.minWidth = "";
     }
   }
 
@@ -3455,9 +3739,10 @@ const APP_VERSION = "v13";
       });
     });
 
+    bindWorkspace();
     // Header actions
-    document.getElementById("new-note-btn").addEventListener("click", () => createNote());
-    document.getElementById("mobile-fab").addEventListener("click", () => createNote());
+    document.getElementById("new-note-btn").addEventListener("click", newEntry);
+    document.getElementById("mobile-fab").addEventListener("click", newEntry);
     document.getElementById("empty-add-btn").addEventListener("click", () => {
       ui.search = "";
       ui.colorFilter = "all";
@@ -3465,26 +3750,13 @@ const APP_VERSION = "v13";
       document.getElementById("search-input").value = "";
       document.getElementById("search-clear").classList.add("hidden");
       updateFilterButtonsUI();
-      createNote();
+      newEntry();
     });
 
-    document.getElementById("theme-toggle-btn").addEventListener("click", toggleTheme);
+    document.getElementById("theme-select").addEventListener("change", changeTheme);
     document.getElementById("sync-status-btn").addEventListener("click", () => openModal("sync-modal"));
     document.getElementById("widget-guide-btn").addEventListener("click", () => openModal("widget-modal"));
     document.getElementById("back-to-widget-btn").addEventListener("click", goToWidget);
-
-    // View mode toggle
-    document.getElementById("view-grid-btn").addEventListener("click", () => {
-      settings.viewMode = "grid";
-      saveSettings();
-      renderAll();
-    });
-    document.getElementById("view-board-btn").addEventListener("click", () => {
-      settings.viewMode = "board";
-      saveSettings();
-      renderAll();
-    });
-    document.getElementById("arrange-board-btn").addEventListener("click", arrangeBoardNotes);
 
     // Search
     const searchInput = document.getElementById("search-input");
@@ -3596,6 +3868,7 @@ const APP_VERSION = "v13";
     });
 
     document.getElementById("disconnect-sync-btn").addEventListener("click", () => {
+      disconnectFiles();
       settings.syncKey = "";
       saveSettings();
       dirtyNoteIds.clear();
