@@ -71,24 +71,47 @@
       <button data-page="files">동기화 파일</button>
     </nav>
     <section id="files" class="hidden">
-      <details id="connection" open>
-        <summary>파일 저장소 연결</summary>
-        <p>먼저 상단에서 메모 동기화를 설정하세요. 각 기기에서 같은 저장소 주소와 연결 코드를 사용하세요.</p>
-        <form id="connect-files">
-          <input id="endpoint" type="url" required placeholder="HTTPS 저장소 API 주소" aria-label="저장소 API 주소">
-          <input id="access" type="password" required autocomplete="off" placeholder="저장소 연결 코드" aria-label="저장소 연결 코드">
-          <button class="btn btn-soft">연결</button>
-        </form>
+      <section id="quick-send" aria-labelledby="quick-send-title">
+        <header class="quick-head">
+          <h2 id="quick-send-title">빠른 보내기</h2>
+          <p>저장 서버 없이, 10MB까지, 3시간 보관</p>
+        </header>
+        <p id="quick-locked" class="quick-locked">먼저 메모 동기화를 연결하세요</p>
+        <div id="quick-body" hidden>
+          <div class="quick-actions">
+            <button id="quick-pick-btn" class="btn btn-primary" type="button">파일 보내기</button>
+            <input type="file" id="quick-pick" hidden>
+            <button id="quick-refresh" class="btn btn-soft" type="button">새로고침</button>
+          </div>
+          <div id="quick-progress" class="quick-progress" hidden>
+            <progress id="quick-bar" max="1" value="0"></progress>
+            <button id="quick-cancel" class="btn btn-soft" type="button">취소</button>
+          </div>
+          <p id="quick-status" role="status"></p>
+          <ul id="quick-list" aria-label="받은 파일"></ul>
+        </div>
+      </section>
+      <details id="long-term">
+        <summary>오래 보관(저장 서버 필요)</summary>
+        <details id="connection" open>
+          <summary>파일 저장소 연결</summary>
+          <p>먼저 상단에서 메모 동기화를 설정하세요. 각 기기에서 같은 저장소 주소와 연결 코드를 사용하세요.</p>
+          <form id="connect-files">
+            <input id="endpoint" type="url" required placeholder="HTTPS 저장소 API 주소" aria-label="저장소 API 주소">
+            <input id="access" type="password" required autocomplete="off" placeholder="저장소 연결 코드" aria-label="저장소 연결 코드">
+            <button class="btn btn-soft">연결</button>
+          </form>
+        </details>
+        <div class="file-actions">
+          <button id="upload" class="btn btn-primary" disabled>파일 업로드</button>
+          <input type="file" id="pick" hidden>
+          <button id="refresh" class="btn btn-soft" disabled>새로고침</button>
+          <button id="disconnect-files" class="btn btn-soft" disabled>연결 해제</button>
+          <span>파일당 최대 1 GB</span>
+        </div>
+        <p id="transfer" role="status">저장소를 연결하면 파일 목록이 표시됩니다.</p>
+        <div id="catalog"></div>
       </details>
-      <div class="file-actions">
-        <button id="upload" class="btn btn-primary" disabled>파일 업로드</button>
-        <input type="file" id="pick" hidden>
-        <button id="refresh" class="btn btn-soft" disabled>새로고침</button>
-        <button id="disconnect-files" class="btn btn-soft" disabled>연결 해제</button>
-        <span>파일당 최대 1 GB</span>
-      </div>
-      <p id="transfer" role="status">저장소를 연결하면 파일 목록이 표시됩니다.</p>
-      <div id="catalog"></div>
     </section>
     <section class="filterbar" aria-label="필터 및 빠른 도구">
       <div class="color-filters" id="color-filters" role="group" aria-label="색상별 필터">

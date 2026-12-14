@@ -1,7 +1,7 @@
 "use strict";
 
 // 앱 버전. 새 버전을 배포할 때 sw.js 의 VERSION(→ CACHE_NAME)과 같은 값으로 함께 올린다.
-const APP_VERSION = "v16";
+const APP_VERSION = "v17";
 
 const attachmentCloud = (() => {
   const chunkBytes = 3_000_000;
@@ -1734,7 +1734,10 @@ const attachmentCloud = (() => {
     for (const button of byId("sections").children) {
       button.setAttribute("aria-pressed", String(button.dataset.page === page));
     }
-    if (files) return;
+    if (files) {
+      renderQuickSend();
+      return;
+    }
     if (!choices.some(n => n.id === selection[page])) {
       selection[page] = choices[0]?.id ?? null;
     }
@@ -1815,15 +1818,350 @@ const attachmentCloud = (() => {
     if (storage && !pending) transfer("파일 목록 확인 중…", loadFiles);
   }
 
+  // ===== 빠른 파일 보내기 (ntfy 첨부, 저장 서버 없음) =====
+  // 메모 동기화 토픽과 별개인 파일 전용 토픽을 쓴다. 메모 동기화 스트림에는 아무것도 보내지 않는다.
+  const QUICK_MAX_BYTES = 10 * 1024 * 1024;
+  const QUICK_CHUNK_BYTES = 1_900_000;
+  const QUICK_MESSAGE_LIMIT = 4096;
+  const QUICK_LIFETIME_MS = 3 * 60 * 60 * 1000;
+  const QUICK_LIMIT_MESSAGE = "ntfy 무료 한도(파일당 약 2MB·하루 총량)를 넘었어요, 잠시 뒤 다시 시도하거나 더 작은 파일로 보내 주세요.";
+  const quick = { creds: null, items: new Map(), sending: null, loading: false, busyId: null, noteId: "" };
+
+  class QuickLimitError extends Error {}
+
+  async function quickCredentials() {
+    const normalized = normalizeSyncKey(settings.syncKey);
+    if (!normalized) return null;
+    if (quick.creds?.normalized === normalized) return quick.creds;
+    const enc = new TextEncoder();
+    const digest = await crypto.subtle.digest("SHA-256", enc.encode("my-memo-file-topic-v1:" + normalized));
+    const topicHex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("").slice(0, 28);
+    const material = await crypto.subtle.importKey("raw", enc.encode(normalized), "PBKDF2", false, ["deriveKey"]);
+    const key = await crypto.subtle.deriveKey(
+      { name: "PBKDF2", salt: enc.encode("my-memo-file-e2ee-salt-v1:" + topicHex), iterations: 100000, hash: "SHA-256" },
+      material,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt", "decrypt"]
+    );
+    quick.creds = { normalized, topic: "mmf1_" + topicHex, key };
+    quick.items.clear();
+    return quick.creds;
+  }
+
+  function quickChunkCount(size) {
+    return Math.max(1, Math.ceil(size / QUICK_CHUNK_BYTES));
+  }
+
+  function quickChunkAad(fileId, index) {
+    return new TextEncoder().encode(`mmf1:${fileId}:${index}`);
+  }
+
+  function quickDeviceName() {
+    const ua = navigator.userAgent || "";
+    if (/iPad/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1)) return "iPad";
+    if (/iPhone|iPod/i.test(ua)) return "iPhone";
+    if (/Android/i.test(ua)) return /Mobile/i.test(ua) ? "Android 휴대폰" : "Android 태블릿";
+    if (/Windows/i.test(ua)) return "Windows";
+    if (/Macintosh|Mac OS/i.test(ua)) return "Mac";
+    if (/Linux/i.test(ua)) return "Linux";
+    return "다른 기기";
+  }
+
+  function formatFileSize(bytes) {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
+    return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  }
+
+  function formatRemaining(ms) {
+    const minutes = Math.floor(ms / 60000);
+    if (minutes < 1) return "곧 사라짐";
+    const h = Math.floor(minutes / 60);
+    const m = minutes % 60;
+    return [h && `${h}시간`, m && `${m}분`, "뒤 사라짐"].filter(Boolean).join(" ");
+  }
+
+  function quickStatus(text) {
+    byId("quick-status").textContent = text;
+  }
+
+  function quickErrorText(error, action) {
+    if (error instanceof QuickLimitError) return QUICK_LIMIT_MESSAGE;
+    if (error?.name === "OperationError") return `${action} 실패: 파일을 풀 수 없어요. 같은 동기화 코드인지 확인하세요.`;
+    if (!navigator.onLine) return `${action} 실패: 인터넷 연결을 확인하세요.`;
+    return `${action} 실패: ${error?.message || "알 수 없는 오류"}`;
+  }
+
+  async function quickFetch(url, options) {
+    const res = await fetch(url, { cache: "no-store", credentials: "omit", ...options });
+    if (res.status === 413) throw new QuickLimitError();
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res;
+  }
+
+  // 조각이 n개일 때의 목록 메시지 길이(암호화 후 base64 텍스트). URL 길이는 넉넉히 잡아 미리 계산한다.
+  function quickMessageLength(entry) {
+    const plain = new TextEncoder().encode(JSON.stringify(entry)).length;
+    return 3 + 16 + 1 + Math.ceil(((plain + 16) * 4) / 3);
+  }
+
+  function renderQuickSend() {
+    const connected = Boolean(settings.syncKey) && hasWebCrypto();
+    byId("quick-locked").hidden = connected;
+    byId("quick-body").hidden = !connected;
+    if (!connected) {
+      quick.sending?.abort();
+      quick.items.clear();
+      quick.creds = null;
+      return;
+    }
+    const sending = Boolean(quick.sending);
+    byId("quick-pick-btn").disabled = sending;
+    byId("quick-progress").hidden = !sending;
+    byId("quick-refresh").disabled = quick.loading;
+    renderQuickList();
+  }
+
+  function renderQuickList() {
+    const list = byId("quick-list");
+    const now = Date.now();
+    const items = [...quick.items.values()]
+      .filter((item) => item.expires * 1000 > now)
+      .sort((a, b) => b.sentAt - a.sentAt);
+    list.replaceChildren();
+    for (const item of items) {
+      const left = item.expires * 1000 - now;
+      const li = document.createElement("li");
+      li.className = "quick-item";
+      li.classList.toggle("soon", left < 30 * 60 * 1000);
+      li.style.setProperty("--left", String(Math.min(1, left / QUICK_LIFETIME_MS)));
+
+      const name = document.createElement("button");
+      name.type = "button";
+      name.className = "quick-name";
+      name.textContent = item.name;
+      name.title = `${item.name} 받기`;
+      name.disabled = Boolean(quick.busyId);
+      if (quick.busyId === item.id) name.setAttribute("aria-busy", "true");
+      name.onclick = () => downloadQuickItem(item);
+
+      const meta = document.createElement("p");
+      meta.className = "quick-meta";
+      const from = item.deviceId === state.deviceId ? "이 기기에서 보냄" : `${item.device}에서 보냄`;
+      for (const text of [formatFileSize(item.size), from, formatRemaining(left)]) {
+        const span = document.createElement("span");
+        span.textContent = text;
+        meta.append(span);
+      }
+      li.append(name, meta);
+      list.append(li);
+    }
+    if (!items.length && !quick.loading && !quick.sending) {
+      const empty = document.createElement("li");
+      empty.className = "quick-empty";
+      empty.textContent = "받은 파일이 없어요. 다른 기기에서 보낸 파일이 여기에 3시간 동안 보여요.";
+      list.append(empty);
+    }
+  }
+
+  function parseQuickItem(text, messageId) {
+    const item = JSON.parse(text);
+    const parts = item?.parts;
+    if (item?.type !== "mmf1-file" || typeof item.name !== "string" || !item.name ||
+        !Number.isSafeInteger(item.size) || item.size < 0 || item.size > QUICK_MAX_BYTES ||
+        !Number.isFinite(item.expires) || typeof item.id !== "string" || !Array.isArray(parts) ||
+        parts.length !== quickChunkCount(item.size) ||
+        !parts.every((url) => typeof url === "string" && /^https?:\/\//i.test(url))) return null;
+    return {
+      id: item.id,
+      messageId,
+      name: item.name.replace(/[\\/]/g, "_").slice(0, 200),
+      size: item.size,
+      mime: typeof item.mime === "string" && item.mime ? item.mime : "application/octet-stream",
+      parts,
+      expires: item.expires,
+      device: typeof item.device === "string" && item.device ? item.device.slice(0, 40) : "다른 기기",
+      deviceId: typeof item.deviceId === "string" ? item.deviceId : "",
+      noteId: typeof item.noteId === "string" ? item.noteId : "",
+      sentAt: Number.isFinite(item.sentAt) ? item.sentAt : 0
+    };
+  }
+
+  async function refreshQuickList({ quiet = false } = {}) {
+    if (!settings.syncKey || !hasWebCrypto() || quick.loading || !navigator.onLine) {
+      renderQuickSend();
+      return;
+    }
+    quick.loading = true;
+    renderQuickSend();
+    if (!quiet && !quick.sending) quickStatus("받은 파일 확인 중…");
+    try {
+      const creds = await quickCredentials();
+      const relay = sanitizeRelayUrl(settings.relayUrl);
+      const res = await quickFetch(`${relay}/${creds.topic}/json?poll=1&since=all`);
+      const lines = (await res.text()).split("\n").filter(Boolean);
+      if (quick.creds !== creds) return;
+      for (const line of lines) {
+        try {
+          const msg = JSON.parse(line);
+          // 첨부만 있는 메시지(조각 업로드)는 목록이 아니다.
+          if (msg?.event !== "message" || msg.attachment || typeof msg.message !== "string") continue;
+          if ([...quick.items.values()].some((it) => it.messageId === msg.id)) continue;
+          const item = parseQuickItem(await decryptPayload(creds.key, msg.message.trim()), msg.id);
+          if (item) quick.items.set(item.id, item);
+        } catch {
+          // 복호화 실패·형식 오류는 조용히 무시한다.
+        }
+      }
+      if (!quiet && !quick.sending) quickStatus("");
+    } catch (error) {
+      if (!quick.sending) quickStatus(quickErrorText(error, "목록 확인"));
+    } finally {
+      quick.loading = false;
+      renderQuickSend();
+    }
+  }
+
+  async function sendQuickFile(file) {
+    if (quick.sending || !settings.syncKey) return;
+    if (file.size > QUICK_MAX_BYTES) {
+      quickStatus(`10MB까지 보낼 수 있어요. 이 파일은 ${formatFileSize(file.size)}예요.`);
+      return;
+    }
+    const controller = new AbortController();
+    const { signal } = controller;
+    quick.sending = controller;
+    const total = quickChunkCount(file.size);
+    const bar = byId("quick-bar");
+    bar.max = total;
+    bar.value = 0;
+    renderQuickSend();
+    try {
+      const creds = await quickCredentials();
+      const relay = sanitizeRelayUrl(settings.relayUrl);
+      const id = randomId("f");
+      const entry = {
+        type: "mmf1-file",
+        id,
+        name: file.name || "파일",
+        size: file.size,
+        mime: file.type || "application/octet-stream",
+        parts: [],
+        expires: 0,
+        device: quickDeviceName(),
+        deviceId: state.deviceId,
+        sentAt: Date.now()
+      };
+      if (quick.noteId && state.notes[quick.noteId]) entry.noteId = quick.noteId;
+      const guessUrl = `${relay}/file/${"x".repeat(16)}.bin`;
+      if (quickMessageLength({ ...entry, parts: Array(total).fill(guessUrl), expires: 9999999999 }) >= QUICK_MESSAGE_LIMIT) {
+        quickStatus("조각이 너무 많거나 이름이 너무 길어 보낼 수 없어요. 더 작은 파일로 보내 주세요.");
+        return;
+      }
+
+      let expires = Infinity;
+      for (let index = 0; index < total; index++) {
+        quickStatus(`보내는 중 ${index + 1}/${total} 조각`);
+        const plain = await file.slice(index * QUICK_CHUNK_BYTES, (index + 1) * QUICK_CHUNK_BYTES).arrayBuffer();
+        const iv = crypto.getRandomValues(new Uint8Array(12));
+        const cipher = await crypto.subtle.encrypt(
+          { name: "AES-GCM", iv, additionalData: quickChunkAad(id, index) }, creds.key, plain);
+        signal.throwIfAborted();
+        const res = await quickFetch(`${relay}/${creds.topic}`, {
+          method: "PUT",
+          headers: { Filename: `${id}-${index}.bin` },
+          body: new Blob([iv, cipher]),
+          signal
+        });
+        const attachment = (await res.json())?.attachment;
+        if (!attachment?.url) throw new Error("릴레이가 첨부 주소를 돌려주지 않았어요.");
+        entry.parts.push(attachment.url);
+        expires = Math.min(expires, Number(attachment.expires) || Math.floor((Date.now() + QUICK_LIFETIME_MS) / 1000));
+        bar.value = index + 1;
+      }
+      entry.expires = expires;
+
+      const body = await encryptPayload(creds.key, JSON.stringify(entry));
+      if (new TextEncoder().encode(body).length >= QUICK_MESSAGE_LIMIT) {
+        throw new Error("목록 항목이 4096바이트를 넘어요. 더 작은 파일로 보내 주세요.");
+      }
+      signal.throwIfAborted();
+      const res = await quickFetch(`${relay}/${creds.topic}`, { method: "POST", body, signal });
+      const posted = await res.json().catch(() => null);
+      const item = parseQuickItem(JSON.stringify(entry), posted?.id || "");
+      if (item && quick.creds === creds) quick.items.set(item.id, item);
+      quickStatus(`${entry.name}을(를) 보냈어요. ${formatRemaining(expires * 1000 - Date.now())}.`);
+    } catch (error) {
+      quickStatus(signal.aborted ? "보내기를 취소했어요." : quickErrorText(error, "보내기"));
+    } finally {
+      if (quick.sending === controller) quick.sending = null;
+      renderQuickSend();
+    }
+  }
+
+  async function downloadQuickItem(item) {
+    if (quick.busyId) return;
+    quick.busyId = item.id;
+    renderQuickList();
+    try {
+      const creds = await quickCredentials();
+      const blobs = [];
+      for (let index = 0; index < item.parts.length; index++) {
+        quickStatus(`받는 중 ${index + 1}/${item.parts.length} 조각`);
+        const res = await quickFetch(item.parts[index]);
+        const data = new Uint8Array(await res.arrayBuffer());
+        const plain = await crypto.subtle.decrypt(
+          { name: "AES-GCM", iv: data.subarray(0, 12), additionalData: quickChunkAad(item.id, index) },
+          creds.key, data.subarray(12));
+        blobs.push(new Blob([plain]));
+      }
+      const blob = new Blob(blobs, { type: item.mime });
+      if (blob.size !== item.size) throw new Error("받은 파일 크기가 맞지 않아요.");
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      link.download = item.name;
+      link.rel = "noopener";
+      link.hidden = true;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      // iOS Safari는 클릭 직후 해제하면 저장이 끊길 수 있어 잠시 뒤 해제한다.
+      setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+      quickStatus(`${item.name} 저장을 요청했어요.`);
+    } catch (error) {
+      quickStatus(error?.message === "HTTP 404" ? "파일이 이미 사라졌어요." : quickErrorText(error, "받기"));
+    } finally {
+      quick.busyId = null;
+      renderQuickList();
+    }
+  }
+
   function bindWorkspace() {
     for (const button of byId("sections").children) {
       button.onclick = () => {
         if (!state.notes[selection.tasks]?.items?.length) selection.tasks = null;
+        if (page !== "files") quick.noteId = selection[page] || "";
         page = button.dataset.page;
         renderAll();
-        if (page === "files") refreshFiles();
+        if (page === "files") {
+          refreshQuickList();
+          refreshFiles();
+        }
       };
     }
+    byId("quick-pick-btn").onclick = () => byId("quick-pick").click();
+    byId("quick-pick").onchange = e => {
+      const file = e.target.files[0];
+      e.target.value = "";
+      if (file) sendQuickFile(file);
+    };
+    byId("quick-cancel").onclick = () => quick.sending?.abort();
+    byId("quick-refresh").onclick = () => refreshQuickList();
+    function pollQuickList() {
+      if (page === "files" && !document.hidden) refreshQuickList({ quiet: true });
+    }
+    document.addEventListener("visibilitychange", pollQuickList);
     byId("task-switch").onchange = e => {
       selection.tasks = e.target.value;
       renderAll();
@@ -1865,6 +2203,7 @@ const attachmentCloud = (() => {
     setInterval(() => {
       if (page === "files" && !document.hidden && navigator.onLine) refreshFiles();
     }, 60000);
+    setInterval(pollQuickList, 60000);
   }
 
   function updateNoteCount() {

@@ -2005,6 +2005,79 @@ button {
 #files { padding: 18px; }
 #files details { padding: 16px; border-radius: 16px; background: var(--surface); line-height: 1.6; }
 #files summary { cursor: pointer; font-weight: bold; }
+#files details details { margin-top: 12px; padding: 12px 0 0; border-top: 1px solid var(--border); border-radius: 0; background: none; }
+#long-term { margin-top: 18px; }
+#long-term > summary { color: var(--text-muted); }
+
+/* 빠른 보내기: 포스트잇처럼 윗변에 접착 띠를 둔 판 */
+#quick-send {
+  position: relative;
+  padding: 20px 18px 16px;
+  border-radius: var(--radius-lg);
+  background: var(--surface-solid);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-sm);
+}
+#quick-send::before {
+  content: "";
+  position: absolute;
+  inset: -1px -1px auto;
+  height: 6px;
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  background: var(--yellow-head);
+}
+.quick-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.quick-head h2 { margin: 0; font-size: 20px; letter-spacing: -0.01em; }
+.quick-head p, .quick-locked { margin: 0; color: var(--text-muted); font-size: 14px; }
+.quick-locked { margin-top: 12px; padding: 12px 14px; border-radius: var(--radius-md); background: var(--surface-soft); color: var(--text); }
+.quick-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+#quick-send [hidden] { display: none; }
+.quick-progress { display: flex; align-items: center; gap: 10px; margin-top: 12px; }
+#quick-bar { flex: 1; min-width: 0; height: 8px; accent-color: var(--accent); }
+#quick-status { min-height: 1.4em; margin: 10px 0 0; font-size: 14px; color: var(--text-muted); overflow-wrap: anywhere; }
+#quick-status:empty { display: none; }
+#quick-list { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 6px; }
+.quick-item {
+  position: relative;
+  padding: 10px 12px 12px;
+  border-radius: var(--radius-md);
+  background: var(--surface-soft);
+  overflow: hidden;
+}
+/* 남은 보관 시간을 아래 띠 길이로 보여 준다 */
+.quick-item::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 3px;
+  width: 100%;
+  transform-origin: left;
+  transform: scaleX(var(--left, 1));
+  background: var(--accent);
+}
+.quick-item.soon::after { background: var(--danger); }
+.quick-name {
+  display: block;
+  width: 100%;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-weight: 700;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.quick-name:hover:not(:disabled) { text-decoration: underline; text-underline-offset: 3px; }
+.quick-name:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.quick-name:disabled { cursor: default; opacity: 0.6; }
+.quick-name[aria-busy=true] { opacity: 1; }
+.quick-name[aria-busy=true]::after { content: " 받는 중…"; font-weight: 400; color: var(--text-muted); }
+.quick-meta { display: flex; flex-wrap: wrap; gap: 2px 14px; margin: 2px 0 0; font-size: 13px; color: var(--text-muted); }
+.quick-item.soon .quick-meta span:last-child { color: var(--danger); }
+.quick-empty { padding: 12px 0 2px; font-size: 14px; color: var(--text-muted); }
 .file-actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 18px; }
 #transfer, .file-actions span { font-size: 14px; color: var(--text-muted); }
 @media (max-width: 640px) {
