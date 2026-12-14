@@ -1,7 +1,7 @@
 "use strict";
 
 // 앱 버전. 새 버전을 배포할 때 sw.js 의 VERSION(→ CACHE_NAME)과 같은 값으로 함께 올린다.
-const APP_VERSION = "v16";
+const APP_VERSION = "v12";
 
 (() => {
   // ===== Constants =====
@@ -13,9 +13,6 @@ const APP_VERSION = "v16";
   const STORAGE_KEY = "mymemo_data_v1";
   const SETTINGS_KEY = "mymemo_settings_v1";
   const DIRTY_KEY = "mymemo_dirty_v1";
-  const BODY_HEIGHT_KEY_PREFIX = "mymemo_body_height_v1:";
-  const ATTACHMENT_NOTICE_KEY = "mymemo_attachment_change_v1";
-  const MAX_ATTACHMENT_BYTES = 1_000_000_000;
   const CHANNEL_NAME = "my-memo-local-sync-v1";
   const DEFAULT_RELAY = "https://ntfy.sh";
   const COLORS = ["yellow", "pink", "mint", "sky", "lavender", "peach"];
@@ -262,8 +259,6 @@ const APP_VERSION = "v16";
     const defaults = {
       syncKey: "",
       relayUrl: DEFAULT_RELAY,
-      fileStorageUrl: "",
-      fileStorageCode: "",
       viewMode: "grid",
       theme: "auto",
       widgetFontScale: 100, // 위젯 글자 크기(%), 이 기기에만 저장(동기화하지 않음)
@@ -388,10 +383,6 @@ const APP_VERSION = "v16";
     window.addEventListener("storage", (ev) => {
       if (ev.key === STORAGE_KEY) {
         reloadStateFromStorage();
-      } else if (ev.key?.startsWith(BODY_HEIGHT_KEY_PREFIX)) {
-        applyStoredBodyHeight(ev.key.slice(BODY_HEIGHT_KEY_PREFIX.length));
-      } else if (ev.key === ATTACHMENT_NOTICE_KEY && ev.newValue) {
-        refreshAttachmentPanels(ev.newValue.slice(ev.newValue.indexOf(":") + 1));
       } else if (ev.key === SETTINGS_KEY) {
         settings = loadSettings();
         applyTheme();
@@ -810,7 +801,9 @@ const APP_VERSION = "v16";
     createNote({
       title: src.title ? `${src.title} (복사)` : "",
       body: src.body,
-      items: (src.items || []).map((it) => ({ id: randomId("c"), text: it.text, done: it.done })),
+      items: normalizeChecklistIndents(
+        (src.items || []).map((it) => ({ id: randomId("c"), text: it.text, done: it.done, indent: it.indent, collapsed: it.collapsed }))
+      ),
       color: src.color,
       pinned: false,
       x: (src.x || 28) + 28,
@@ -890,11 +883,15 @@ const APP_VERSION = "v16";
       title: typeof raw.title === "string" ? raw.title : "",
       body: typeof raw.body === "string" ? raw.body : "",
       items: Array.isArray(raw.items)
-        ? raw.items.map((it) => ({
-            id: String(it.id || randomId("c")),
-            text: typeof it.text === "string" ? it.text : "",
-            done: Boolean(it.done)
-          }))
+        ? normalizeChecklistIndents(
+            raw.items.map((it) => ({
+              id: String(it.id || randomId("c")),
+              text: typeof it.text === "string" ? it.text : "",
+              done: Boolean(it.done),
+              indent: it.indent,
+              collapsed: it.collapsed
+            }))
+          )
         : [],
       color: COLORS.includes(raw.color) ? raw.color : "yellow",
       pinned: Boolean(raw.pinned),
@@ -996,7 +993,6 @@ const APP_VERSION = "v16";
   }
 
   async function refreshSyncConnection({ isNewJoin = false } = {}) {
-    syncFilesInBackground();
     closeEventSource();
     syncCreds = null;
 
@@ -1679,7 +1675,6 @@ const APP_VERSION = "v16";
 
   function autoResizeTextarea(el) {
     if (!el) return;
-    if (el.parentElement.classList.contains("has-custom-body-height")) return;
     // 자유 보드: 카드 크기에 맞춰 채우므로 손대지 않는다
     if (el.closest(".view-board")) return;
     if (el.closest(".widget-single-wrap, .widget-pinned-list")) {
@@ -1709,474 +1704,6 @@ const APP_VERSION = "v16";
   function scheduleWidgetBodyRefresh() {
     clearTimeout(widgetBodyResizeTimer);
     widgetBodyResizeTimer = setTimeout(refreshWidgetBodyHeights, 120);
-  }
-
-  function loadBodyHeight(noteId) {
-    try {
-      const height = Number(localStorage.getItem(BODY_HEIGHT_KEY_PREFIX + noteId));
-      return Number.isFinite(height) && height > 0 ? height : null;
-    } catch {
-      return null;
-    }
-  }
-
-  function setBodyHeight(body, height) {
-    const content = body.parentElement;
-    content.classList.toggle("has-custom-body-height", height !== null);
-    if (height !== null) {
-      body.style.height = `${height}px`;
-    } else {
-      body.style.height = "";
-      autoResizeTextarea(body);
-    }
-  }
-
-  function applyStoredBodyHeight(noteId) {
-    const height = loadBodyHeight(noteId);
-    const pipWin = ui.activePip?.win;
-    const docs = pipWin && !pipWin.closed ? [document, pipWin.document] : [document];
-    for (const doc of docs) {
-      for (const divider of doc.querySelectorAll(".note-body-divider")) {
-        if (divider.closest(".note-card").dataset.id === noteId) {
-          const body = divider.previousElementSibling;
-          setBodyHeight(body, height);
-        }
-      }
-    }
-  }
-
-  function createBodyDivider(noteId, body) {
-    const doc = body.ownerDocument;
-    const divider = doc.createElement("div");
-    divider.className = "note-body-divider";
-    divider.tabIndex = 0;
-    divider.setAttribute("role", "separator");
-    divider.setAttribute("aria-orientation", "horizontal");
-    divider.setAttribute("aria-label", "메모 내용과 체크리스트 크기 조절");
-    body.id = randomId("note-body");
-    divider.setAttribute("aria-controls", body.id);
-
-    const measure = () => Math.round(body.getBoundingClientRect().height);
-    const updateAria = () => {
-      const style = doc.defaultView.getComputedStyle(body);
-      const current = measure();
-      divider.setAttribute("aria-valuemin", String(Math.min(current, parseFloat(style.minHeight) || 32)));
-      divider.setAttribute("aria-valuemax", String(Math.max(current, parseFloat(style.maxHeight) || doc.defaultView.innerHeight)));
-      divider.setAttribute("aria-valuenow", String(current));
-    };
-    const save = () => {
-      try {
-        localStorage.setItem(BODY_HEIGHT_KEY_PREFIX + noteId, String(measure()));
-      } catch {
-        return;
-      }
-      applyStoredBodyHeight(noteId);
-    };
-
-    const savedHeight = loadBodyHeight(noteId);
-    if (savedHeight !== null) setBodyHeight(body, savedHeight);
-    doc.defaultView.requestAnimationFrame(() => {
-      autoResizeTextarea(body);
-      updateAria();
-    });
-    divider.addEventListener("focus", updateAria);
-    divider.addEventListener("keydown", (e) => {
-      const step = e.shiftKey ? 24 : 8;
-      const current = measure();
-      const heights = { ArrowUp: current - step, ArrowDown: current + step, Home: 0, End: doc.defaultView.innerHeight };
-      if (!Object.hasOwn(heights, e.key)) return;
-      e.preventDefault();
-      setBodyHeight(body, heights[e.key]);
-      save();
-      updateAria();
-    });
-
-    let drag = null;
-    divider.addEventListener("pointerdown", (e) => {
-      if (e.button !== 0 || drag) return;
-      e.preventDefault();
-      divider.focus({ preventScroll: true });
-      divider.setPointerCapture(e.pointerId);
-      drag = { pointerId: e.pointerId, y: e.clientY, height: measure(), changed: false };
-    });
-    divider.addEventListener("pointermove", (e) => {
-      if (drag?.pointerId !== e.pointerId || (!drag.changed && drag.y === e.clientY)) return;
-      const height = Math.max(0, drag.height + e.clientY - drag.y);
-      setBodyHeight(body, height);
-      drag.changed = true;
-      updateAria();
-    });
-    divider.addEventListener("pointerup", (e) => {
-      if (drag?.pointerId !== e.pointerId) return;
-      if (drag.changed) save();
-      drag = null;
-      updateAria();
-    });
-    divider.addEventListener("lostpointercapture", (e) => {
-      if (drag?.pointerId !== e.pointerId) return;
-      if (drag.changed) setBodyHeight(body, loadBodyHeight(noteId));
-      drag = null;
-      updateAria();
-    });
-    return divider;
-  }
-
-  // 파일 원본은 메모의 JSON과 분리해 저장하고 다운로드할 때만 읽는다.
-  let fileCloudState;
-  function getFileCloudState() {
-    const config = JSON.stringify([settings.fileStorageUrl, settings.fileStorageCode, settings.syncKey]);
-    if (fileCloudState?.config === config) return fileCloudState;
-    const previous = fileCloudState;
-    previous?.abort.abort();
-    const { fileStorageUrl, fileStorageCode, syncKey } = settings;
-    fileCloudState = {
-      config,
-      abort: new AbortController(),
-      records: new Map(),
-      connection: fileStorageUrl && fileStorageCode && syncKey
-        ? attachmentCloud.connect(fileStorageUrl, fileStorageCode, syncKey)
-        : null
-    };
-    for (const { noteId } of previous?.records.values() ?? []) refreshAttachmentPanels(noteId);
-    return fileCloudState;
-  }
-
-  async function syncFilesToStorage() {
-    const cloud = getFileCloudState();
-    if (!cloud.connection || !navigator.onLine) return;
-    if (cloud.syncing) return cloud.syncing;
-    const run = async () => {
-      const connection = await cloud.connection;
-      const signal = cloud.abort.signal;
-      const pending = await attachmentTransaction("metadata", "readonly", (transaction) =>
-        transaction.objectStore("metadata").getAll());
-      const records = await connection.catalog(cloud.records, signal);
-      for (const record of pending) {
-        if (record.pendingCloud !== connection.scope) continue;
-        if (!records.has(record.id)) {
-          const file = await attachmentTransaction("files", "readonly", (transaction) =>
-            transaction.objectStore("files").get(record.id));
-          if (!file) continue;
-          await connection.upload(record, file, signal);
-          records.set(record.id, record);
-        }
-        await attachmentTransaction("metadata", "readwrite", (transaction) => {
-          const store = transaction.objectStore("metadata");
-          const check = store.get(record.id);
-          check.onsuccess = () => {
-            const latest = check.result;
-            if (latest?.pendingCloud === connection.scope) {
-              delete latest.pendingCloud;
-              store.put(latest);
-            }
-          };
-        });
-      }
-      if (signal.aborted) return;
-      const notes = new Set([...cloud.records.values(), ...records.values()].map((record) => record.noteId));
-      cloud.records = records;
-      for (const id of notes) refreshAttachmentPanels(id);
-    };
-    cloud.syncing = cloud.connection.then(connection => navigator.locks
-      ? navigator.locks.request(`memo-attachment-sync:${connection.scope}`, { signal: cloud.abort.signal }, run)
-      : run()
-    ).finally(() => { cloud.syncing = null; });
-    return cloud.syncing;
-  }
-
-  function syncFilesInBackground() {
-    syncFilesToStorage().catch(() => {
-      // 연결이 복구되면 다음 동기화에서 대기 중인 첨부를 다시 보낸다.
-    });
-  }
-
-  let attachmentDatabase;
-  function openAttachmentDatabase() {
-    if (!attachmentDatabase) {
-      attachmentDatabase = new Promise((resolve, reject) => {
-        const request = indexedDB.open("mymemo_attachments", 1);
-        request.onupgradeneeded = () => {
-          const database = request.result;
-          database.createObjectStore("metadata", { keyPath: "id" }).createIndex("noteId", "noteId");
-          database.createObjectStore("files");
-        };
-        request.onsuccess = () => {
-          const database = request.result;
-          database.onclose = () => { attachmentDatabase = null; };
-          database.onversionchange = () => {
-            database.close();
-            attachmentDatabase = null;
-          };
-          resolve(database);
-        };
-        request.onerror = () => reject(request.error);
-      }).catch((error) => {
-        attachmentDatabase = null;
-        throw error;
-      });
-    }
-    return attachmentDatabase;
-  }
-
-  async function attachmentTransaction(stores, mode, action) {
-    const database = await openAttachmentDatabase();
-    return new Promise((resolve, reject) => {
-      const transaction = database.transaction(stores, mode);
-      transaction.onabort = () => reject(transaction.error);
-      let request;
-      transaction.oncomplete = () => resolve(request?.result);
-      try {
-        request = action(transaction);
-      } catch (error) {
-        transaction.abort();
-        reject(error);
-      }
-    });
-  }
-
-  function refreshAttachmentPanels(noteId, sourcePanel, addedFileId) {
-    const pipWin = ui.activePip?.win;
-    const docs = pipWin && !pipWin.closed ? [document, pipWin.document] : [document];
-    for (const doc of docs) {
-      for (const panel of doc.querySelectorAll(".note-attachments")) {
-        if (panel.closest(".note-card").dataset.id === noteId) {
-          panel.dispatchEvent(new doc.defaultView.CustomEvent("attachments-changed", {
-            detail: panel === sourcePanel ? addedFileId : null
-          }));
-        }
-      }
-    }
-  }
-
-  function notifyAttachmentsChanged(noteId, sourcePanel, addedFileId) {
-    refreshAttachmentPanels(noteId, sourcePanel, addedFileId);
-    try {
-      localStorage.setItem(ATTACHMENT_NOTICE_KEY, `${randomId("files")}:${noteId}`);
-    } catch {
-      // 현재 탭의 파일 저장은 이미 완료됐다.
-    }
-  }
-
-  function formatAttachmentSize(bytes) {
-    const unit = bytes >= 1_000_000 ? "MB" : bytes >= 1_000 ? "KB" : "B";
-    const divisor = unit === "MB" ? 1_000_000 : unit === "KB" ? 1_000 : 1;
-    return `${(bytes / divisor).toLocaleString("ko-KR", { maximumFractionDigits: 1 })} ${unit}`;
-  }
-
-  function createAttachmentPanel(noteId, doc, toolbar = null) {
-    const panel = doc.createElement("section");
-    panel.className = "note-attachments";
-    panel.setAttribute("aria-label", "첨부 파일");
-
-    const input = doc.createElement("input");
-    input.type = "file";
-    input.multiple = true;
-
-    const add = doc.createElement(toolbar ? "label" : "button");
-    add.title = "파일당 최대 1GB";
-    if (toolbar) {
-      // 위젯에서는 사용자가 네이티브 파일 입력을 직접 누른다.
-      add.className = "note-tool-btn note-file-add-btn";
-      add.textContent = "파일 추가";
-      add.appendChild(input);
-      toolbar.appendChild(add);
-    } else {
-      add.type = "button";
-      add.textContent = "+ 파일 첨부";
-      add.addEventListener("click", () => input.click());
-      input.hidden = true;
-      panel.append(add, input);
-    }
-    const list = doc.createElement("ul");
-    list.className = "note-attachment-list";
-    list.hidden = true;
-    const status = doc.createElement("p");
-    status.className = "note-attachment-status";
-    status.setAttribute("role", "status");
-    panel.append(status, list);
-
-    function showAttachmentStatus(message) {
-      status.textContent = message;
-      status.scrollIntoView({ block: "nearest", inline: "nearest" });
-    }
-
-    let loadSequence = 0;
-    async function refresh(addedFileId) {
-      const sequence = ++loadSequence;
-      try {
-        const local = await attachmentTransaction("metadata", "readonly", (transaction) =>
-          transaction.objectStore("metadata").index("noteId").getAll(noteId));
-        if (sequence !== loadSequence) return;
-        const cloud = getFileCloudState();
-        const localIds = new Set(local.map((record) => record.id));
-        const remote = Array.from(cloud.records.values()).filter((record) => record.noteId === noteId && !localIds.has(record.id));
-        const records = local.concat(remote);
-        records.sort((a, b) => a.createdAt - b.createdAt);
-        const rows = records.map((record) => buildRow(record, localIds.has(record.id), cloud));
-        list.replaceChildren(...rows);
-        list.hidden = records.length === 0;
-        if (addedFileId) {
-          rows[records.findIndex((record) => record.id === addedFileId)]
-            ?.scrollIntoView({ block: "nearest", inline: "nearest" });
-        }
-      } catch {
-        if (sequence === loadSequence) status.textContent = "첨부 파일을 불러올 수 없습니다.";
-      }
-    }
-
-    function buildRow(record, isLocal, cloud) {
-      const row = doc.createElement("li");
-      const download = doc.createElement("button");
-      download.type = "button";
-      download.className = "note-attachment-download";
-      download.textContent = record.name;
-      download.title = `${record.name} 다운로드`;
-      download.addEventListener("click", async () => {
-        try {
-          let file;
-          if (isLocal) {
-            file = await attachmentTransaction("files", "readonly", (transaction) =>
-              transaction.objectStore("files").get(record.id));
-          } else {
-            download.disabled = true;
-            showAttachmentStatus("암호화된 파일을 내려받는 중입니다.");
-            const connection = await cloud.connection;
-            file = await connection.download(record, cloud.abort.signal);
-            status.textContent = "";
-          }
-          if (!file) {
-            status.textContent = "파일이 이미 삭제되었습니다.";
-            refresh();
-            return;
-          }
-          const url = URL.createObjectURL(file);
-          const link = doc.createElement("a");
-          link.href = url;
-          link.download = record.name;
-          panel.appendChild(link);
-          link.click();
-          link.remove();
-          setTimeout(() => URL.revokeObjectURL(url), 60_000);
-        } catch {
-          status.textContent = "파일을 다운로드할 수 없습니다.";
-        } finally {
-          download.disabled = false;
-        }
-      });
-      const size = doc.createElement("span");
-      size.textContent = formatAttachmentSize(record.size);
-      const remove = doc.createElement("button");
-      remove.type = "button";
-      const isShared = cloud.records.has(record.id);
-      remove.textContent = isShared ? "공유 삭제" : "삭제";
-      remove.setAttribute("aria-label", `${record.name} ${remove.textContent}`);
-      remove.addEventListener("click", async () => {
-        remove.disabled = true;
-        try {
-          if (cloud.syncing) await cloud.syncing.catch(() => {});
-          if (cloud.records.has(record.id)) {
-            const connection = await cloud.connection;
-            await connection.remove(record.id, cloud.abort.signal);
-            cloud.records.delete(record.id);
-          }
-          await attachmentTransaction(["metadata", "files"], "readwrite", (transaction) => {
-            transaction.objectStore("metadata").delete(record.id);
-            transaction.objectStore("files").delete(record.id);
-          });
-          status.textContent = "첨부 파일을 삭제했습니다.";
-          notifyAttachmentsChanged(noteId);
-          if (doc.activeElement === remove) (toolbar ? input : add).focus();
-        } catch {
-          remove.disabled = false;
-          status.textContent = "첨부 파일을 삭제할 수 없습니다.";
-        }
-      });
-      row.append(download, size, remove);
-      if (!isShared && isLocal && cloud.connection) {
-        const share = doc.createElement("button");
-        share.type = "button";
-        share.className = "note-attachment-share";
-        share.textContent = record.pendingCloud ? "다시 동기화" : "동기화";
-        share.addEventListener("click", async () => {
-          share.disabled = true;
-          try {
-            const connection = await cloud.connection;
-            await attachmentTransaction("metadata", "readwrite", (transaction) => {
-              const store = transaction.objectStore("metadata");
-              const lookup = store.get(record.id);
-              lookup.onsuccess = () => {
-                if (lookup.result) store.put({ ...lookup.result, pendingCloud: connection.scope });
-              };
-            });
-            showAttachmentStatus("첨부 파일을 암호화해 동기화하는 중입니다.");
-            if (cloud.syncing) await cloud.syncing.catch(() => {});
-            await syncFilesToStorage();
-            showAttachmentStatus(cloud.records.has(record.id) ? "다른 기기에서 이 첨부 파일을 받을 수 있습니다." : "연결되면 첨부 파일을 동기화합니다.");
-          } catch {
-            showAttachmentStatus("첨부 파일 동기화에 실패했습니다. 저장소 연결을 확인해 주세요.");
-          } finally {
-            share.disabled = false;
-          }
-        });
-        row.append(share);
-      }
-      return row;
-    }
-
-    input.addEventListener("change", async () => {
-      const files = Array.from(input.files);
-      if (files.length === 0) return;
-      if (files.some((file) => file.size > MAX_ATTACHMENT_BYTES)) {
-        input.value = "";
-        showAttachmentStatus("파일 한 개의 최대 크기는 1GB입니다. 1GB 이하 파일을 선택해 주세요.");
-        return;
-      }
-      input.disabled = true;
-      if (!toolbar) add.disabled = true;
-      showAttachmentStatus("파일을 저장하는 중입니다.");
-      const ids = files.map(() => randomId("file"));
-      try {
-        const cloud = getFileCloudState();
-        const connection = await cloud.connection;
-        await attachmentTransaction(["metadata", "files"], "readwrite", (transaction) => {
-          const metadata = transaction.objectStore("metadata");
-          const fileStore = transaction.objectStore("files");
-          files.forEach((file, index) => {
-            const id = ids[index];
-            fileStore.add(file, id);
-            const record = { id, noteId, name: file.name, size: file.size, createdAt: Date.now() };
-            if (connection) record.pendingCloud = connection.scope;
-            metadata.add(record);
-          });
-        });
-        showAttachmentStatus(connection
-          ? `파일 ${files.length}개를 저장했습니다. 첨부 파일을 동기화합니다.`
-          : `파일 ${files.length}개를 이 브라우저에 저장했습니다.`);
-        notifyAttachmentsChanged(noteId, panel, ids[0]);
-        if (connection && navigator.onLine) {
-          if (cloud.syncing) await cloud.syncing.catch(() => {});
-          try {
-            await syncFilesToStorage();
-            if (ids.every((id) => cloud.records.has(id))) {
-              showAttachmentStatus("다른 기기에서 첨부 파일을 받을 수 있습니다.");
-            }
-          } catch {
-            showAttachmentStatus("파일을 이 브라우저에 저장했습니다. 연결이 복구되면 다시 동기화합니다.");
-          }
-        }
-      } catch (error) {
-        showAttachmentStatus(error?.name === "QuotaExceededError"
-          ? "브라우저의 저장 공간이 부족해 파일을 저장할 수 없습니다."
-          : "파일을 저장할 수 없습니다. 브라우저의 저장 공간과 설정을 확인해 주세요.");
-      } finally {
-        input.value = "";
-        input.disabled = false;
-        if (!toolbar) add.disabled = false;
-      }
-    });
-    panel.addEventListener("attachments-changed", (event) => refresh(event.detail));
-    refresh();
-    return panel;
   }
 
   function createNoteCard(note, { isBoard = false, isWidget = false, isPip = false, showSyncDot = false, ownerDoc = document } = {}) {
@@ -2361,14 +1888,37 @@ const APP_VERSION = "v16";
     content.append(titleInput, bodyInput);
 
     // Checklist section (rendered if note has items)
-    const hasChecklist = Array.isArray(note.items) && note.items.length > 0;
-    if (hasChecklist) {
+    if (Array.isArray(note.items) && note.items.length > 0) {
       const listWrap = ownerDoc.createElement("div");
       listWrap.className = "note-checklist";
 
+      let parentCollapsed = false;
       note.items.forEach((item, index) => {
         const row = ownerDoc.createElement("div");
-        row.className = `check-row${item.done ? " done" : ""}`;
+        const isSub = index > 0 && item.indent === 1;
+        const canIndent = index > 0 && !isSub;
+        row.className = `check-row${item.done ? " done" : ""}${isSub ? " sub" : ""}`;
+        row.dataset.itemId = item.id;
+        // 접힌 상위 항목의 하위 항목은 지우지 않고 숨긴다(끌기 계산이 행과 항목을 1:1로 맞춰 쓰기 때문)
+        if (isSub) row.hidden = parentCollapsed;
+        else parentCollapsed = Boolean(item.collapsed);
+        const [, blockEnd] = getChecklistBlock(note.items, index);
+        const subItems = isSub ? [] : note.items.slice(index + 1, blockEnd);
+
+        // ⠿ 손잡이: 끌어서 순서 이동(터치·마우스). 포커스된 상태에서 ↑/↓ 키로도 이동.
+        const handle = ownerDoc.createElement("button");
+        handle.type = "button";
+        handle.className = "check-handle";
+        handle.title = "끌어서 순서 이동";
+        handle.setAttribute("aria-label", "순서 이동 (위·아래 화살표 키)");
+        handle.textContent = "⠿";
+        handle.addEventListener("keydown", (e) => {
+          if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+            e.preventDefault();
+            moveChecklistItem(note.id, item.id, e.key === "ArrowUp" ? -1 : 1, ownerDoc, ".check-handle");
+          }
+        });
+        attachChecklistDrag(handle, listWrap, note.id, item.id);
 
         const cb = ownerDoc.createElement("input");
         cb.type = "checkbox";
@@ -2381,6 +1931,10 @@ const APP_VERSION = "v16";
         };
 
         cb.addEventListener("change", () => {
+          if (subItems.length > 0) {
+            setChecklistDone(note.id, item.id, cb.checked, ownerDoc);
+            return;
+          }
           const cur = state.notes[note.id];
           const target = findItem();
           if (!cur || !target) return;
@@ -2408,13 +1962,35 @@ const APP_VERSION = "v16";
           updateNote(note.id, { items: cur.items }, { rerender: false });
         });
         textInput.addEventListener("keydown", (e) => {
-          if (e.key === "Enter" && !e.isComposing) {
+          if (e.isComposing) return;
+          if (e.key === "Enter") {
             e.preventDefault();
-            addChecklistItem(note.id, ownerDoc, index + 1);
+            addChecklistItem(note.id, ownerDoc, item.id);
           } else if (e.key === "Backspace" && textInput.value === "") {
             e.preventDefault();
-            removeChecklistItem(note.id, index, ownerDoc);
+            // 빈 하위 항목은 먼저 바깥으로 빼고, 빈 상위 항목은 지운다
+            if (isSub) setChecklistIndent(note.id, item.id, 0, ownerDoc);
+            else removeChecklistItem(note.id, item.id, ownerDoc);
+          } else if (e.key === "Tab" && (e.shiftKey ? isSub : canIndent)) {
+            // 바꿀 수 없을 때(첫 항목의 Tab 등)는 원래대로 포커스를 옮긴다
+            e.preventDefault();
+            setChecklistIndent(note.id, item.id, e.shiftKey ? 0 : 1, ownerDoc);
+          } else if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+            e.preventDefault();
+            moveChecklistItem(note.id, item.id, e.key === "ArrowUp" ? -1 : 1, ownerDoc);
           }
+        });
+
+        // ↳ 하위 항목으로 넣기 / ↰ 바깥으로 빼기 (첫 항목은 넣을 상위 항목이 없어 숨김)
+        const indentBtn = ownerDoc.createElement("button");
+        indentBtn.type = "button";
+        indentBtn.className = "check-indent";
+        indentBtn.textContent = isSub ? "↰" : "↳";
+        indentBtn.title = isSub ? "상위 항목으로 빼기 (Shift+Tab)" : "하위 항목으로 넣기 (Tab)";
+        indentBtn.setAttribute("aria-label", indentBtn.title);
+        if (index === 0) indentBtn.hidden = true;
+        indentBtn.addEventListener("click", () => {
+          setChecklistIndent(note.id, item.id, isSub ? 0 : 1, ownerDoc);
         });
 
         const delItemBtn = ownerDoc.createElement("button");
@@ -2423,10 +1999,39 @@ const APP_VERSION = "v16";
         delItemBtn.title = "항목 삭제";
         delItemBtn.textContent = "×";
         delItemBtn.addEventListener("click", () => {
-          removeChecklistItem(note.id, index, ownerDoc);
+          removeChecklistItem(note.id, item.id, ownerDoc);
         });
 
-        row.append(cb, textInput, delItemBtn);
+        row.append(handle);
+        if (!isSub) {
+          // ▾/▸ 하위 항목 접기·펼치기. 하위 항목이 없으면 자리만 차지해 체크 칸 줄을 맞춘다.
+          const foldBtn = ownerDoc.createElement("button");
+          foldBtn.type = "button";
+          foldBtn.className = "check-fold";
+          foldBtn.textContent = item.collapsed ? "▸" : "▾";
+          foldBtn.title = item.collapsed ? "하위 항목 펼치기" : "하위 항목 접기";
+          foldBtn.setAttribute("aria-label", foldBtn.title);
+          foldBtn.setAttribute("aria-expanded", String(!item.collapsed));
+          if (subItems.length === 0) {
+            foldBtn.classList.add("is-empty");
+            foldBtn.tabIndex = -1;
+            foldBtn.setAttribute("aria-hidden", "true");
+          }
+          foldBtn.addEventListener("click", () => {
+            toggleChecklistCollapse(note.id, item.id, ownerDoc);
+          });
+          row.append(foldBtn);
+        }
+        row.append(cb, textInput);
+        if (item.collapsed) {
+          // 접혀 있을 때 숨은 하위 항목의 진행 상황(완료/전체)
+          const foldCount = ownerDoc.createElement("span");
+          foldCount.className = "check-fold-count";
+          foldCount.textContent = `${subItems.filter((it) => it.done).length}/${subItems.length}`;
+          foldCount.title = "숨은 하위 항목 (완료/전체)";
+          row.append(foldCount);
+        }
+        row.append(indentBtn, delItemBtn);
         listWrap.appendChild(row);
       });
 
@@ -2439,9 +2044,8 @@ const APP_VERSION = "v16";
       });
       listWrap.appendChild(addMoreBtn);
 
-      content.append(createBodyDivider(note.id, bodyInput), listWrap);
+      content.appendChild(listWrap);
     }
-    content.appendChild(createAttachmentPanel(note.id, ownerDoc, isWidget || isPip ? headerLeft : null));
 
     // Footer
     const footer = ownerDoc.createElement("div");
@@ -2471,8 +2075,9 @@ const APP_VERSION = "v16";
       attachBoardDragAndResize(card, header, resizeHandle, note.id);
     }
 
-    // 구분선이 없는 카드도 붙인 뒤 본문의 기본 높이를 맞춘다. 자유 보드는 CSS로 채운다.
-    if (!isBoard && !hasChecklist) {
+    // 붙인 뒤 본문 높이 맞추기: 그리드(끝없이 늘어남)와 위젯·PiP(상한 있음). 자유 보드는 제외.
+    // PiP 카드는 그 창의 requestAnimationFrame 을 쓴다(본 창이 가려져 멈춰 있어도 동작).
+    if (!isBoard) {
       const raf = (ownerDoc.defaultView || window).requestAnimationFrame || requestAnimationFrame;
       raf(() => autoResizeTextarea(bodyInput));
     }
@@ -2480,42 +2085,244 @@ const APP_VERSION = "v16";
     return card;
   }
 
-  function addChecklistItem(noteId, ownerDoc = document, insertIndex = null) {
-    const note = state.notes[noteId];
-    if (!note) return;
-    if (!Array.isArray(note.items)) note.items = [];
-    const newItem = { id: randomId("c"), text: "", done: false };
-    if (insertIndex !== null && insertIndex >= 0 && insertIndex <= note.items.length) {
-      note.items.splice(insertIndex, 0, newItem);
-    } else {
-      note.items.push(newItem);
-    }
-    updateNote(noteId, { items: note.items }, { rerender: true, debounceMs: 400 });
-    syncPipContent({ force: true });
+  // ===== Checklist (순서 이동 · 하위 항목) =====
+  // 항목은 평평한 배열이고 indent(0=상위, 1=하위)로 단계를 나타낸다.
+  // 하위 항목은 바로 앞의 상위 항목에 속한다. 첫 항목은 항상 상위 항목이다.
+  // collapsed(하위 항목 접힘)는 하위 항목이 딸린 상위 항목에만 남긴다.
+  function normalizeChecklistIndents(items) {
+    items.forEach((it, i) => {
+      it.indent = i > 0 && it.indent === 1 ? 1 : 0;
+    });
+    items.forEach((it, i) => {
+      const hasSubs = it.indent === 0 && items[i + 1] && items[i + 1].indent === 1;
+      if (!hasSubs || it.collapsed !== true) delete it.collapsed;
+    });
+    return items;
+  }
 
+  // 항목이 접힌 상위 항목 밑에 있으면 펼쳐서 보이게 한다(추가·이동·들여쓰기 직후).
+  function revealChecklistItem(items, itemId) {
+    let idx = items.findIndex((it) => it.id === itemId);
+    if (idx < 0 || items[idx].indent !== 1) return;
+    while (idx > 0 && items[idx].indent === 1) idx--;
+    delete items[idx].collapsed;
+  }
+
+  // items[idx] 와 함께 움직이는 범위 [start, end): 상위 항목이면 딸린 하위 항목까지.
+  function getChecklistBlock(items, idx) {
+    let end = idx + 1;
+    if (items[idx].indent !== 1) {
+      while (end < items.length && items[end].indent === 1) end++;
+    }
+    return [idx, end];
+  }
+
+  // [start, end) 묶음을 떼어 낸 나머지 배열의 pos 위치에 다시 끼운 새 배열.
+  function moveChecklistBlock(items, start, end, pos) {
+    const rest = items.slice(0, start).concat(items.slice(end));
+    return rest.slice(0, pos).concat(items.slice(start, end), rest.slice(pos));
+  }
+
+  function focusChecklistItem(ownerDoc, itemId, selector = ".check-text") {
     requestAnimationFrame(() => {
       const targetDoc = ui.activePip && ownerDoc === ui.activePip.win.document ? ui.activePip.win.document : document;
-      const input = targetDoc.querySelector(`.check-text[data-item-id="${newItem.id}"]`);
-      if (input) input.focus();
+      const el = targetDoc.querySelector(`.check-row[data-item-id="${itemId}"] ${selector}`);
+      if (el) el.focus();
     });
   }
 
-  function removeChecklistItem(noteId, index, ownerDoc = document) {
-    const note = state.notes[noteId];
-    if (!note || !Array.isArray(note.items)) return;
-    note.items.splice(index, 1);
-    updateNote(noteId, { items: note.items }, { rerender: true, debounceMs: 400 });
+  function commitChecklist(noteId, items, ownerDoc, focusItemId = null, focusSelector) {
+    normalizeChecklistIndents(items);
+    if (focusItemId) revealChecklistItem(items, focusItemId);
+    updateNote(noteId, { items }, { rerender: true, debounceMs: 400 });
     syncPipContent({ force: true });
+    if (focusItemId) focusChecklistItem(ownerDoc, focusItemId, focusSelector);
+  }
 
-    if (note.items.length > 0) {
-      const prevIdx = Math.max(0, index - 1);
-      const targetId = note.items[prevIdx].id;
-      requestAnimationFrame(() => {
-        const targetDoc = ui.activePip && ownerDoc === ui.activePip.win.document ? ui.activePip.win.document : document;
-        const input = targetDoc.querySelector(`.check-text[data-item-id="${targetId}"]`);
-        if (input) input.focus();
-      });
+  function findChecklistIndex(noteId, itemId) {
+    const note = state.notes[noteId];
+    if (!note || !Array.isArray(note.items)) return { note: null, idx: -1 };
+    return { note, idx: note.items.findIndex((it) => it.id === itemId) };
+  }
+
+  // afterItemId 가 있으면 그 바로 뒤에 넣는다. 하위 항목 뒤이거나 하위 항목이 딸린 (펼친) 상위 항목 뒤면 하위 항목으로.
+  function addChecklistItem(noteId, ownerDoc = document, afterItemId = null) {
+    const note = state.notes[noteId];
+    if (!note) return;
+    if (!Array.isArray(note.items)) note.items = [];
+    const newItem = { id: randomId("c"), text: "", done: false, indent: 0 };
+    const idx = afterItemId ? note.items.findIndex((it) => it.id === afterItemId) : -1;
+    if (idx >= 0 && note.items[idx].collapsed) {
+      // 접힌 상위 항목 뒤에서는 펼치지 않고, 접힌 묶음 다음에 새 상위 항목으로
+      note.items.splice(getChecklistBlock(note.items, idx)[1], 0, newItem);
+    } else if (idx >= 0) {
+      const next = note.items[idx + 1];
+      newItem.indent = note.items[idx].indent === 1 || (next && next.indent === 1) ? 1 : 0;
+      note.items.splice(idx + 1, 0, newItem);
+    } else {
+      note.items.push(newItem);
     }
+    commitChecklist(noteId, note.items, ownerDoc, newItem.id);
+  }
+
+  // 상위 항목을 지우면 딸린 하위 항목은 지우지 않고 상위 항목으로 올린다.
+  function removeChecklistItem(noteId, itemId, ownerDoc = document) {
+    const { note, idx } = findChecklistIndex(noteId, itemId);
+    if (idx < 0) return;
+    const items = note.items;
+    if (items[idx].indent !== 1) {
+      for (let j = idx + 1; j < items.length && items[j].indent === 1; j++) items[j].indent = 0;
+    }
+    items.splice(idx, 1);
+    const focusId = items.length > 0 ? items[Math.max(0, idx - 1)].id : null;
+    commitChecklist(noteId, items, ownerDoc, focusId);
+  }
+
+  // 상위 항목을 체크·해제하면 딸린 하위 항목도 같은 상태로 바꾼다.
+  function setChecklistDone(noteId, itemId, done, ownerDoc = document) {
+    const { note, idx } = findChecklistIndex(noteId, itemId);
+    if (idx < 0) return;
+    const [start, end] = getChecklistBlock(note.items, idx);
+    for (let j = start; j < end; j++) note.items[j].done = done;
+    commitChecklist(noteId, note.items, ownerDoc, itemId, 'input[type="checkbox"]');
+  }
+
+  function toggleChecklistCollapse(noteId, itemId, ownerDoc = document) {
+    const { note, idx } = findChecklistIndex(noteId, itemId);
+    if (idx < 0) return;
+    note.items[idx].collapsed = !note.items[idx].collapsed;
+    commitChecklist(noteId, note.items, ownerDoc, itemId, ".check-fold");
+  }
+
+  function setChecklistIndent(noteId, itemId, indent, ownerDoc = document) {
+    const { note, idx } = findChecklistIndex(noteId, itemId);
+    if (idx < 0 || (indent === 1 && idx === 0)) return;
+    if ((note.items[idx].indent === 1 ? 1 : 0) === indent) return;
+    note.items[idx].indent = indent;
+    commitChecklist(noteId, note.items, ownerDoc, itemId);
+  }
+
+  // dir: -1 위로, +1 아래로. 상위 항목은 하위 항목과 함께 이웃 묶음과 자리를 바꾸고,
+  // 하위 항목은 한 칸씩 움직인다(상위 항목을 넘어가면 다른 상위 항목 밑으로 들어간다).
+  function moveChecklistItem(noteId, itemId, dir, ownerDoc = document, focusSelector = ".check-text") {
+    const { note, idx } = findChecklistIndex(noteId, itemId);
+    if (idx < 0) return;
+    const items = note.items;
+    const [start, end] = getChecklistBlock(items, idx);
+    let pos;
+    if (items[idx].indent === 1) {
+      pos = idx + dir;
+      if (pos < 1 || pos > items.length - 1) return;
+    } else if (dir < 0) {
+      if (start === 0) return;
+      pos = start - 1;
+      while (pos > 0 && items[pos].indent === 1) pos--;
+    } else {
+      if (end >= items.length) return;
+      const [, nextEnd] = getChecklistBlock(items, end);
+      pos = start + (nextEnd - end);
+    }
+    commitChecklist(noteId, moveChecklistBlock(items, start, end, pos), ownerDoc, itemId, focusSelector);
+  }
+
+  // ⠿ 손잡이를 끌어서 순서를 바꾼다(Pointer Events: 마우스·터치·펜 공통).
+  function attachChecklistDrag(handle, listWrap, noteId, itemId) {
+    handle.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      const { note, idx } = findChecklistIndex(noteId, itemId);
+      if (idx < 0) return;
+      const items = note.items.slice();
+      const idsAtStart = items.map((it) => it.id).join();
+      const rows = Array.from(listWrap.querySelectorAll(".check-row"));
+      if (rows.length !== items.length || rows.some((r, i) => r.dataset.itemId !== items[i].id)) return;
+      e.preventDefault();
+
+      const [start, end] = getChecklistBlock(items, idx);
+      const isSub = items[idx].indent === 1;
+      const draggedRows = rows.slice(start, end);
+      const restItems = items.slice(0, start).concat(items.slice(end));
+      const restRows = rows.slice(0, start).concat(rows.slice(end));
+      // 접혀 숨은 행은 크기가 0이므로, 바로 앞의 보이는 행(접힌 상위 항목) 위치를 대신 쓴다
+      const restRects = [];
+      restRows.forEach((r, i) => {
+        restRects.push(r.hidden && i > 0 ? restRects[i - 1] : r.getBoundingClientRect());
+      });
+      const listTop = listWrap.getBoundingClientRect().top;
+
+      // 놓을 수 있는 자리(나머지 배열 기준 위치)와 그 경계선 높이.
+      // 숨은 행 바로 앞자리는 빼서, 접힌 묶음 안에는 끝(묶음 바로 뒤)으로만 들어가게 한다.
+      const slots = [];
+      for (let pos = 0; pos <= restItems.length; pos++) {
+        const allowed = isSub ? pos >= 1 : pos === restItems.length || restItems[pos].indent !== 1;
+        if (!allowed || (pos < restRows.length && restRows[pos].hidden)) continue;
+        const prev = pos > 0 ? restRects[pos - 1].bottom : null;
+        const next = pos < restItems.length ? restRects[pos].top : null;
+        // 위·아래 항목 사이의 가운데. 맨 앞·맨 뒤는 이웃한 한쪽 경계.
+        let y;
+        if (prev === null) y = next;
+        else if (next === null) y = prev;
+        else y = (prev + next) / 2;
+        slots.push({ pos, y });
+      }
+      if (slots.length === 0) return;
+
+      const ownerDoc = handle.ownerDocument;
+      const line = ownerDoc.createElement("div");
+      line.className = "check-drop-line";
+      line.hidden = true;
+      const startY = e.clientY;
+      let active = false;
+      let target = start;
+
+      const onMove = (ev) => {
+        const dy = ev.clientY - startY;
+        if (!active) {
+          if (Math.abs(dy) < 4) return;
+          active = true;
+          listWrap.classList.add("is-dragging");
+          listWrap.appendChild(line);
+          draggedRows.forEach((r) => r.classList.add("dragging"));
+        }
+        draggedRows.forEach((r) => {
+          r.style.transform = `translateY(${dy}px)`;
+        });
+        let best = slots[0];
+        for (const s of slots) {
+          if (Math.abs(s.y - ev.clientY) < Math.abs(best.y - ev.clientY)) best = s;
+        }
+        target = best.pos;
+        line.hidden = target === start;
+        line.style.top = `${best.y - listTop}px`;
+      };
+
+      const finish = (commit) => {
+        handle.removeEventListener("pointermove", onMove);
+        handle.removeEventListener("pointerup", onUp);
+        handle.removeEventListener("pointercancel", onCancel);
+        listWrap.classList.remove("is-dragging");
+        line.remove();
+        draggedRows.forEach((r) => {
+          r.classList.remove("dragging");
+          r.style.transform = "";
+        });
+        if (!commit || !active || target === start) return;
+        // 끄는 동안 다른 기기에서 목록이 바뀌었으면 적용하지 않는다
+        const cur = state.notes[noteId];
+        if (!cur || !Array.isArray(cur.items) || cur.items.map((it) => it.id).join() !== idsAtStart) return;
+        commitChecklist(noteId, moveChecklistBlock(cur.items, start, end, target), ownerDoc, itemId, ".check-handle");
+      };
+      const onUp = () => finish(true);
+      const onCancel = () => finish(false);
+
+      try {
+        handle.setPointerCapture(e.pointerId);
+      } catch {
+        // 캡처를 못 해도 손잡이 위에서는 동작한다
+      }
+      handle.addEventListener("pointermove", onMove);
+      handle.addEventListener("pointerup", onUp);
+      handle.addEventListener("pointercancel", onCancel);
+    });
   }
 
   // ===== Freeboard Drag & Resize (Pointer Events) =====
@@ -3212,15 +3019,7 @@ const APP_VERSION = "v16";
     const el = document.getElementById(id);
     if (!el) return;
     el.classList.remove("hidden");
-    if (id === "sync-modal") {
-      updateSyncModalUI();
-      const code = document.getElementById("file-storage-code");
-      code.type = "password";
-      code.value = settings.fileStorageCode;
-      document.getElementById("file-storage-url").value = settings.fileStorageUrl;
-      document.getElementById("file-storage-status").textContent = settings.fileStorageCode
-        ? "이 기기에 저장소 연결을 설정했습니다." : "";
-    }
+    if (id === "sync-modal") updateSyncModalUI();
     if (id === "widget-modal") updateWidgetModalUI();
   }
 
@@ -3532,7 +3331,6 @@ const APP_VERSION = "v16";
     });
 
     document.getElementById("sync-now-btn").addEventListener("click", async () => {
-      syncFilesInBackground();
       if (!syncCreds) {
         await refreshSyncConnection();
         return;
@@ -3545,7 +3343,6 @@ const APP_VERSION = "v16";
 
     document.getElementById("disconnect-sync-btn").addEventListener("click", () => {
       settings.syncKey = "";
-      getFileCloudState();
       saveSettings();
       dirtyNoteIds.clear();
       saveDirtyIds();
@@ -3884,77 +3681,14 @@ const APP_VERSION = "v16";
     window.addEventListener("orientationchange", scheduleWidgetBodyRefresh);
     initLocalBroadcast();
     bindEvents();
-    bindFileStorageSettings();
     renderAll();
     registerServiceWorker();
     initVersionCheck();
 
     await processIncomingUrlHash();
-    syncFilesInBackground();
     if (settings.syncKey && !syncCreds) {
       await refreshSyncConnection();
     }
-  }
-
-  function bindFileStorageSettings() {
-    const endpoint = document.getElementById("file-storage-url");
-    const code = document.getElementById("file-storage-code");
-    const status = document.getElementById("file-storage-status");
-    const connect = document.getElementById("connect-file-storage");
-    const generate = document.getElementById("generate-file-storage-code");
-    const disconnect = document.getElementById("disconnect-file-storage");
-    generate.addEventListener("click", async () => {
-      if (!hasWebCrypto()) {
-        status.textContent = "연결 코드를 만들려면 HTTPS가 필요합니다.";
-        return;
-      }
-      code.type = "text";
-      code.value = attachmentCloud.createCode();
-      const hash = await attachmentCloud.tokenHash(code.value);
-      status.textContent = `서버 설정 MEMO_ATTACHMENT_TOKEN_SHA256에 넣을 해시: ${hash}`;
-    });
-    connect.addEventListener("click", async () => {
-      const fileStorageUrl = endpoint.value.trim();
-      const fileStorageCode = code.value.replace(/\s+/g, "").toLowerCase();
-      connect.disabled = generate.disabled = disconnect.disabled = true;
-      status.textContent = "저장소를 확인하는 중입니다.";
-      try {
-        const syncKey = settings.syncKey;
-        const connection = await attachmentCloud.connect(fileStorageUrl, fileStorageCode, syncKey);
-        await connection.catalog();
-        if (settings.syncKey !== syncKey) throw new Error("메모 동기화 코드가 바뀌었습니다. 다시 연결해 주세요.");
-        Object.assign(settings, { fileStorageUrl, fileStorageCode });
-        saveSettings();
-        broadcastSettingsChange();
-        code.type = "password";
-        renderAll({ preserveActiveFocus: true });
-        syncPipContent();
-        status.textContent = "첨부 파일 저장소를 연결했습니다.";
-        syncFilesInBackground();
-      } catch (error) {
-        status.textContent = error instanceof TypeError ? "저장소 주소와 접속 권한을 확인해 주세요." : error.message;
-      } finally {
-        connect.disabled = generate.disabled = disconnect.disabled = false;
-      }
-    });
-    disconnect.addEventListener("click", () => {
-      settings.fileStorageUrl = settings.fileStorageCode = "";
-      saveSettings();
-      getFileCloudState();
-      broadcastSettingsChange();
-      endpoint.value = code.value = "";
-      code.type = "password";
-      status.textContent = "이 기기에서 첨부 파일 저장소 연결을 해제했습니다.";
-      renderAll({ preserveActiveFocus: true });
-      syncPipContent();
-    });
-    window.addEventListener("online", syncFilesInBackground);
-    document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "visible") syncFilesInBackground();
-    });
-    setInterval(() => {
-      if (document.visibilityState === "visible") syncFilesInBackground();
-    }, 45_000);
   }
 
   init();
