@@ -807,6 +807,140 @@ button {
   opacity: 1;
 }
 
+/* 하위 항목: 들여 쓰고 왼쪽에 가는 안내선으로 상위 항목에 묶인 것을 보여 준다 */
+.check-row.sub {
+  margin-left: 22px;
+  padding-left: 8px;
+  border-left: 1.5px solid rgba(0, 0, 0, 0.16);
+}
+
+:root[data-theme="dark"] .check-row.sub {
+  border-left-color: rgba(255, 255, 255, 0.2);
+}
+
+/* ⠿ 끌어서 순서 이동 손잡이. 터치에서 스크롤 대신 끌기가 되도록 touch-action 을 끈다. */
+.check-handle {
+  flex-shrink: 0;
+  border: none;
+  background: transparent;
+  color: var(--note-ink);
+  opacity: 0.3;
+  font-size: 13px;
+  line-height: 1;
+  padding: 2px 1px;
+  margin-right: -3px;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.check-handle:hover,
+.check-handle:focus-visible {
+  opacity: 0.9;
+}
+
+.check-indent {
+  flex-shrink: 0;
+  border: none;
+  background: transparent;
+  color: var(--note-ink);
+  opacity: 0.32;
+  font-size: 13px;
+  padding: 0 2px;
+  line-height: 1;
+}
+
+.check-indent:hover {
+  opacity: 1;
+}
+
+/* ▾/▸ 하위 항목 접기·펼치기. 하위 항목이 없는 상위 항목은 자리만 차지해 체크 칸 줄을 맞춘다. */
+.check-fold {
+  flex-shrink: 0;
+  width: 1.1em;
+  border: none;
+  background: transparent;
+  color: var(--note-ink);
+  opacity: 0.45;
+  font-size: 12px;
+  line-height: 1;
+  padding: 0;
+  margin-right: -3px;
+}
+
+.check-fold:hover,
+.check-fold:focus-visible {
+  opacity: 1;
+}
+
+.check-fold.is-empty {
+  visibility: hidden;
+}
+
+/* 접힌 상위 항목 옆에 붙는 숨은 하위 항목 진행 상황(완료/전체) */
+.check-fold-count {
+  flex-shrink: 0;
+  color: var(--note-ink);
+  opacity: 0.55;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* .check-row 의 display:flex 가 hidden 속성을 덮지 않게 */
+.check-row[hidden] {
+  display: none;
+}
+
+/* 끄는 중 */
+.note-checklist {
+  position: relative;
+}
+
+.note-checklist.is-dragging {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.note-checklist.is-dragging .check-handle {
+  cursor: grabbing;
+}
+
+.check-row.dragging {
+  position: relative;
+  z-index: 2;
+  opacity: 0.75;
+}
+
+.check-drop-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 2px;
+  margin-top: -1px;
+  border-radius: 1px;
+  background: var(--note-ink);
+  opacity: 0.6;
+  pointer-events: none;
+}
+
+@media (hover: none) {
+  /* 손가락으로 잡기 쉽게 터치 화면에서는 손잡이·버튼을 조금 진하고 넓게 */
+  .check-handle {
+    opacity: 0.45;
+    padding: 4px 3px;
+  }
+  .check-indent {
+    opacity: 0.5;
+    padding: 2px 5px;
+  }
+  .check-fold {
+    opacity: 0.6;
+    width: 1.5em;
+    padding: 4px 0;
+  }
+}
+
 .add-check-btn {
   align-self: flex-start;
   border: none;
@@ -1216,6 +1350,15 @@ button {
 :is(.widget-single-wrap, .widget-pinned-list) .check-row input[type="checkbox"] {
   width: calc(14px * var(--widget-font-scale));
   height: calc(14px * var(--widget-font-scale));
+}
+:is(.widget-single-wrap, .widget-pinned-list) .check-row.sub {
+  margin-left: calc(16px * var(--widget-font-scale));
+}
+:is(.widget-single-wrap, .widget-pinned-list) .check-fold {
+  font-size: calc(11px * var(--widget-font-scale));
+}
+:is(.widget-single-wrap, .widget-pinned-list) .check-fold-count {
+  font-size: calc(10px * var(--widget-font-scale));
 }
 :is(.widget-single-wrap, .widget-pinned-list) .check-text {
   font-size: calc(12px * var(--widget-font-scale));
