@@ -15,6 +15,7 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <div id="storage-warning" class="hidden" role="alert">메모를 읽거나 저장하지 못했습니다. 새로고침 전에 작성한 내용을 따로 복사하세요. 사이트 데이터는 삭제하지 마세요.</div>
   <!-- Full App Mode -->
   <div id="app-shell" class="app-shell">
     <header class="topbar">
@@ -40,11 +41,6 @@
       </div>
 
       <div class="topbar-right">
-        <div class="segmented" role="group" aria-label="보기 방식">
-          <button id="view-grid-btn" class="seg-btn active" type="button" title="그리드 보기">그리드</button>
-          <button id="view-board-btn" class="seg-btn" type="button" title="자유 보드 보기 (드래그 배치)">자유 보드</button>
-        </div>
-
         <button id="back-to-widget-btn" class="btn btn-soft hidden" type="button" title="고정 메모 위젯 화면으로 돌아가기">
           <span aria-hidden="true">📌</span>
           <span class="hide-xs">위젯으로</span>
@@ -55,17 +51,45 @@
           <span class="hide-sm">위젯</span>
         </button>
 
-        <button id="theme-toggle-btn" class="icon-btn" type="button" title="테마 전환" aria-label="테마 전환">
-          <span id="theme-icon" aria-hidden="true">🌙</span>
-        </button>
+        <select id="theme-select" aria-label="화면 테마" title="화면 테마">
+          <option value="auto">자동</option>
+          <option value="light">라이트</option>
+          <option value="sepia">세피아</option>
+          <option value="dark">다크</option>
+        </select>
 
         <button id="new-note-btn" class="btn btn-primary" type="button">
           <span aria-hidden="true">+</span>
-          <span class="hide-xs">새 포스트잇</span>
+          <span class="hide-xs">새로 만들기</span>
         </button>
       </div>
     </header>
 
+    <nav id="sections" aria-label="작업 화면">
+      <button data-page="tasks">체크리스트</button>
+      <button data-page="notes">메모</button>
+      <button data-page="files">동기화 파일</button>
+    </nav>
+    <section id="files" class="hidden">
+      <details id="connection" open>
+        <summary>파일 저장소 연결</summary>
+        <p>먼저 상단에서 메모 동기화를 설정하세요. 각 기기에서 같은 저장소 주소와 연결 코드를 사용하세요.</p>
+        <form id="connect-files">
+          <input id="endpoint" type="url" required placeholder="HTTPS 저장소 API 주소" aria-label="저장소 API 주소">
+          <input id="access" type="password" required autocomplete="off" placeholder="저장소 연결 코드" aria-label="저장소 연결 코드">
+          <button class="btn btn-soft">연결</button>
+        </form>
+      </details>
+      <div class="file-actions">
+        <button id="upload" class="btn btn-primary" disabled>파일 업로드</button>
+        <input type="file" id="pick" hidden>
+        <button id="refresh" class="btn btn-soft" disabled>새로고침</button>
+        <button id="disconnect-files" class="btn btn-soft" disabled>연결 해제</button>
+        <span>파일당 최대 1 GB</span>
+      </div>
+      <p id="transfer" role="status">저장소를 연결하면 파일 목록이 표시됩니다.</p>
+      <div id="catalog"></div>
+    </section>
     <section class="filterbar" aria-label="필터 및 빠른 도구">
       <div class="color-filters" id="color-filters" role="group" aria-label="색상별 필터">
         <button class="filter-chip active" data-color="all" type="button">전체</button>
@@ -81,14 +105,13 @@
         <button id="pin-filter-btn" class="filter-chip" type="button" aria-pressed="false">
           📌 고정됨만
         </button>
-        <button id="arrange-board-btn" class="filter-chip hidden" type="button" title="겹친 포스트잇을 가지런히 정리">
-          정렬하기
-        </button>
         <span id="note-count" class="note-count">0개</span>
       </div>
     </section>
 
     <main id="workspace" class="workspace view-grid" aria-live="polite">
+      <select id="task-switch" aria-label="체크리스트 선택"></select>
+      <div id="titles"></div>
       <div id="notes-container" class="notes-container"></div>
       <div id="empty-state" class="empty-state hidden">
         <div class="empty-postit" aria-hidden="true">
@@ -96,12 +119,12 @@
           <p>여기에 첫 메모를<br>붙여보세요!</p>
         </div>
         <p id="empty-message" class="empty-message">아직 포스트잇이 없습니다.</p>
-        <button id="empty-add-btn" class="btn btn-primary" type="button">+ 새 포스트잇 만들기</button>
+        <button id="empty-add-btn" class="btn btn-primary" type="button">+ 새로 만들기</button>
       </div>
     </main>
 
     <!-- Mobile Floating Action Button -->
-    <button id="mobile-fab" class="mobile-fab" type="button" aria-label="새 포스트잇 추가">
+    <button id="mobile-fab" class="mobile-fab" type="button" aria-label="새로 만들기">
       <span aria-hidden="true">+</span>
     </button>
   </div>
@@ -191,24 +214,6 @@
         </div>
 
         <!-- Advanced Relay Settings -->
-        <details class="advanced-box">
-          <summary>첨부 파일 저장소</summary>
-          <div class="advanced-body">
-            <p class="help-text">같은 메모 동기화 코드와 저장소 연결 코드를 사용하는 기기에서 암호화된 파일을 받을 수 있습니다.</p>
-            <div class="input-row">
-              <input id="file-storage-url" type="url" aria-label="첨부 파일 API 주소" placeholder="https://…/api/attachments">
-            </div>
-            <div class="input-row">
-              <input id="file-storage-code" type="password" aria-label="저장소 연결 코드" placeholder="저장소 연결 코드" autocomplete="off" spellcheck="false">
-              <button id="connect-file-storage" class="btn btn-soft" type="button">연결</button>
-            </div>
-            <div class="action-row wrap">
-              <button id="generate-file-storage-code" class="btn btn-soft" type="button">연결 코드 만들기</button>
-              <button id="disconnect-file-storage" class="btn btn-soft" type="button">이 기기 연결 해제</button>
-            </div>
-            <p id="file-storage-status" class="help-text" role="status"></p>
-          </div>
-        </details>
         <details class="advanced-box">
           <summary>고급 설정 (동기화 릴레이 서버)</summary>
           <div class="advanced-body">
@@ -325,7 +330,6 @@
   <!-- Toast Notifications -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script src="attachment-cloud.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
