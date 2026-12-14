@@ -1,7 +1,7 @@
 "use strict";
 
 // 앱 버전. 새 버전을 배포할 때 sw.js 의 VERSION(→ CACHE_NAME)과 같은 값으로 함께 올린다.
-const APP_VERSION = "v15";
+const APP_VERSION = "v16";
 
 const attachmentCloud = (() => {
   const chunkBytes = 3_000_000;
@@ -169,7 +169,7 @@ const attachmentCloud = (() => {
   }
 
   // 시작 화면 결정: ?widget=... 이 있으면 그 위젯, ?app=board 면 전체 보드.
-  // 기본 화면은 설치 여부와 관계없이 체크리스트.
+  // 일반 메모만 남아 있으면 메모 탭으로 시작한다.
   function resolveLaunchWidgetMode() {
     const params = new URLSearchParams(window.location.search);
     const widget = params.get("widget");
@@ -295,18 +295,32 @@ const attachmentCloud = (() => {
   }
 
   // ===== Storage =====
+  function parseStoredState(raw) {
+    const data = JSON.parse(raw);
+    if (!data?.notes || typeof data.notes !== "object" || Array.isArray(data.notes)) {
+      throw new Error("Invalid note storage");
+    }
+    for (const [id, note] of Object.entries(data.notes)) {
+      if (!note || typeof note !== "object" || Array.isArray(note)) {
+        throw new Error("Invalid note");
+      }
+      note.id ||= id;
+    }
+    return data;
+  }
+
   function loadState() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === "object" && parsed.notes && typeof parsed.notes === "object") {
-          if (!parsed.deviceId) parsed.deviceId = randomId("dev");
-          return parsed;
-        }
+      if (raw !== null) {
+        const parsed = parseStoredState(raw);
+        if (!parsed.deviceId) parsed.deviceId = randomId("dev");
+        return parsed;
       }
     } catch {
-      // Fallback to fresh state
+      // 읽지 못한 원본은 그대로 두고 임시로만 편집한다.
+      showStorageWarning();
+      return { version: 1, deviceId: randomId("dev"), notes: {} };
     }
 
     const fresh = {
@@ -365,11 +379,16 @@ const attachmentCloud = (() => {
     return fresh;
   }
 
+  function showStorageWarning() {
+    const warning = document.getElementById("storage-warning");
+    if (warning) warning.classList.remove("hidden");
+  }
+
   function saveStateRaw(data) {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
     } catch {
-      showToast("저장 공간이 부족해 로컬 저장에 실패했습니다.");
+      showStorageWarning();
     }
   }
 
@@ -440,11 +459,10 @@ const attachmentCloud = (() => {
   function readStoredNotes() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
-      return parsed && parsed.notes && typeof parsed.notes === "object" ? parsed.notes : null;
+      return raw === null ? null : parseStoredState(raw).notes;
     } catch {
-      return null;
+      showStorageWarning();
+      return undefined;
     }
   }
 
@@ -465,7 +483,9 @@ const attachmentCloud = (() => {
   }
 
   function persistState({ broadcast = true, changedNoteId = null } = {}) {
-    const absorbedIds = absorbNewerStoredNotes(readStoredNotes());
+    const stored = readStoredNotes();
+    if (stored === undefined) return;
+    const absorbedIds = absorbNewerStoredNotes(stored);
     saveStateRaw(state);
     if (absorbedIds.length > 0) {
       renderAll({ preserveActiveFocus: true, changedNoteIds: absorbedIds });
@@ -1660,7 +1680,8 @@ const attachmentCloud = (() => {
   }
 
   const byId = id => document.getElementById(id);
-  let page = "tasks";
+  const initialNotes = getActiveNotes();
+  let page = initialNotes.length && !initialNotes.some(n => n.items?.length) ? "notes" : "tasks";
   const selection = { tasks: null, notes: null };
 
   function pageNotes() {
@@ -1685,7 +1706,7 @@ const attachmentCloud = (() => {
     list.replaceChildren();
     select.replaceChildren();
     for (const note of choices) {
-      const title = note.title.trim() || note.body.trim().split("\n")[0].slice(0, 60) ||
+      const title = String(note.title ?? "").trim() || String(note.body ?? "").trim().split("\n")[0].slice(0, 60) ||
         note.items?.[0]?.text || "제목 없음";
       if (page === "tasks") {
         select.add(new Option(title, note.id, false, selection.tasks === note.id));
@@ -1715,7 +1736,7 @@ const attachmentCloud = (() => {
     }
     if (files) return;
     if (!choices.some(n => n.id === selection[page])) {
-      selection[page] = page === "tasks" ? choices[0]?.id : null;
+      selection[page] = choices[0]?.id ?? null;
     }
     byId("task-switch").classList.toggle("hidden", page !== "tasks" || !choices.length);
     renderTitles(choices);
@@ -1871,12 +1892,6 @@ const attachmentCloud = (() => {
     renderNavigation(choices);
     if (page === "files") return;
     const notes = choices.filter(n => n.id === selection[page]);
-    if (!notes.length && choices.length) {
-      container.replaceChildren();
-      emptyState.classList.add("hidden");
-      return;
-    }
-
     // 입력 중인 카드 하나만 그대로 두고 나머지는 추가·삭제·갱신한다.
     let keepCard = null;
     let layoutChanged = false;
@@ -3743,15 +3758,7 @@ const attachmentCloud = (() => {
     // Header actions
     document.getElementById("new-note-btn").addEventListener("click", newEntry);
     document.getElementById("mobile-fab").addEventListener("click", newEntry);
-    document.getElementById("empty-add-btn").addEventListener("click", () => {
-      ui.search = "";
-      ui.colorFilter = "all";
-      ui.pinnedOnly = false;
-      document.getElementById("search-input").value = "";
-      document.getElementById("search-clear").classList.add("hidden");
-      updateFilterButtonsUI();
-      newEntry();
-    });
+    document.getElementById("empty-add-btn").addEventListener("click", newEntry);
 
     document.getElementById("theme-select").addEventListener("change", changeTheme);
     document.getElementById("sync-status-btn").addEventListener("click", () => openModal("sync-modal"));

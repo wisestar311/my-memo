@@ -2011,3 +2011,4 @@ button {
   #workspace.reading:has(#titles button) { grid-template-columns: minmax(0,1fr); }
   #titles { max-height: 28dvh; overflow: auto; }
 }
+#storage-warning { padding: 12px 16px; background: #fff0c2; color: #502e00; overflow-wrap: anywhere; }
