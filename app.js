@@ -10,6 +10,7 @@ const APP_VERSION = "v12";
   const VERSION_CHECK_MIN_GAP_MS = 60 * 1000;
   // 새 서비스 워커로 자동 새로 고친 시각(무한 새로고침 방지)
   const SW_RELOAD_GUARD_KEY = "mymemo_sw_reload_at";
+  const BODY_HEIGHT_KEY_PREFIX = "mymemo_body_height_v1:";
   const STORAGE_KEY = "mymemo_data_v1";
   const SETTINGS_KEY = "mymemo_settings_v1";
   const DIRTY_KEY = "mymemo_dirty_v1";
@@ -383,6 +384,8 @@ const APP_VERSION = "v12";
     window.addEventListener("storage", (ev) => {
       if (ev.key === STORAGE_KEY) {
         reloadStateFromStorage();
+      } else if (ev.key?.startsWith(BODY_HEIGHT_KEY_PREFIX)) {
+        applyStoredBodyHeight(ev.key.slice(BODY_HEIGHT_KEY_PREFIX.length));
       } else if (ev.key === SETTINGS_KEY) {
         settings = loadSettings();
         applyTheme();
@@ -1675,6 +1678,7 @@ const APP_VERSION = "v12";
 
   function autoResizeTextarea(el) {
     if (!el) return;
+    if (el.parentElement?.classList.contains("has-custom-body-height")) return;
     // 자유 보드: 카드 크기에 맞춰 채우므로 손대지 않는다
     if (el.closest(".view-board")) return;
     if (el.closest(".widget-single-wrap, .widget-pinned-list")) {
@@ -1704,6 +1708,116 @@ const APP_VERSION = "v12";
   function scheduleWidgetBodyRefresh() {
     clearTimeout(widgetBodyResizeTimer);
     widgetBodyResizeTimer = setTimeout(refreshWidgetBodyHeights, 120);
+  }
+
+  function loadBodyHeight(noteId) {
+    try {
+      const height = Number(localStorage.getItem(BODY_HEIGHT_KEY_PREFIX + noteId));
+      return Number.isFinite(height) && height > 0 ? height : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function setBodyHeight(body, height) {
+    const content = body.parentElement;
+    content.classList.toggle("has-custom-body-height", height !== null);
+    if (height !== null) {
+      body.style.height = `${height}px`;
+    } else {
+      body.style.height = "";
+      autoResizeTextarea(body);
+    }
+  }
+
+  function applyStoredBodyHeight(noteId) {
+    const height = loadBodyHeight(noteId);
+    const pipWin = ui.activePip?.win;
+    const docs = pipWin && !pipWin.closed ? [document, pipWin.document] : [document];
+    for (const doc of docs) {
+      for (const divider of doc.querySelectorAll(".note-body-divider")) {
+        if (divider.closest(".note-card").dataset.id === noteId) {
+          const body = divider.previousElementSibling;
+          setBodyHeight(body, height);
+        }
+      }
+    }
+  }
+
+  function createBodyDivider(noteId, body) {
+    const doc = body.ownerDocument;
+    const divider = doc.createElement("div");
+    divider.className = "note-body-divider";
+    divider.tabIndex = 0;
+    divider.setAttribute("role", "separator");
+    divider.setAttribute("aria-orientation", "horizontal");
+    divider.setAttribute("aria-label", "메모 내용과 체크리스트 크기 조절");
+    body.id = randomId("note-body");
+    divider.setAttribute("aria-controls", body.id);
+
+    const measure = () => Math.round(body.getBoundingClientRect().height);
+    const updateAria = () => {
+      const style = doc.defaultView.getComputedStyle(body);
+      const current = measure();
+      divider.setAttribute("aria-valuemin", String(Math.min(current, parseFloat(style.minHeight) || 32)));
+      divider.setAttribute("aria-valuemax", String(Math.max(current, parseFloat(style.maxHeight) || doc.defaultView.innerHeight)));
+      divider.setAttribute("aria-valuenow", String(current));
+    };
+    const save = () => {
+      try {
+        localStorage.setItem(BODY_HEIGHT_KEY_PREFIX + noteId, String(measure()));
+      } catch {
+        return;
+      }
+      applyStoredBodyHeight(noteId);
+    };
+
+    const savedHeight = loadBodyHeight(noteId);
+    if (savedHeight !== null) setBodyHeight(body, savedHeight);
+    doc.defaultView.requestAnimationFrame(() => {
+      autoResizeTextarea(body);
+      updateAria();
+    });
+    divider.addEventListener("focus", updateAria);
+    divider.addEventListener("keydown", (e) => {
+      const step = e.shiftKey ? 24 : 8;
+      const current = measure();
+      const heights = { ArrowUp: current - step, ArrowDown: current + step, Home: 0, End: doc.defaultView.innerHeight };
+      if (!Object.hasOwn(heights, e.key)) return;
+      e.preventDefault();
+      setBodyHeight(body, heights[e.key]);
+      save();
+      updateAria();
+    });
+
+    let drag = null;
+    divider.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || drag) return;
+      e.preventDefault();
+      divider.focus({ preventScroll: true });
+      divider.setPointerCapture(e.pointerId);
+      drag = { pointerId: e.pointerId, y: e.clientY, height: measure(), changed: false };
+    });
+    divider.addEventListener("pointermove", (e) => {
+      if (drag?.pointerId !== e.pointerId || (!drag.changed && drag.y === e.clientY)) return;
+      const height = Math.max(0, drag.height + e.clientY - drag.y);
+      setBodyHeight(body, height);
+      drag.changed = true;
+      updateAria();
+    });
+    divider.addEventListener("pointerup", (e) => {
+      if (drag?.pointerId !== e.pointerId) return;
+      if (drag.changed) save();
+      drag = null;
+      updateAria();
+    });
+    divider.addEventListener("lostpointercapture", (e) => {
+      if (drag?.pointerId !== e.pointerId) return;
+      if (drag.changed) setBodyHeight(body, loadBodyHeight(noteId));
+      drag = null;
+      updateAria();
+    });
+    return divider;
   }
 
   function createNoteCard(note, { isBoard = false, isWidget = false, isPip = false, showSyncDot = false, ownerDoc = document } = {}) {
@@ -1888,7 +2002,8 @@ const APP_VERSION = "v12";
     content.append(titleInput, bodyInput);
 
     // Checklist section (rendered if note has items)
-    if (Array.isArray(note.items) && note.items.length > 0) {
+    const hasChecklist = Array.isArray(note.items) && note.items.length > 0;
+    if (hasChecklist) {
       const listWrap = ownerDoc.createElement("div");
       listWrap.className = "note-checklist";
 
@@ -2044,7 +2159,7 @@ const APP_VERSION = "v12";
       });
       listWrap.appendChild(addMoreBtn);
 
-      content.appendChild(listWrap);
+      content.append(createBodyDivider(note.id, bodyInput), listWrap);
     }
 
     // Footer
@@ -2077,9 +2192,8 @@ const APP_VERSION = "v12";
 
     // 붙인 뒤 본문 높이 맞추기: 그리드(끝없이 늘어남)와 위젯·PiP(상한 있음). 자유 보드는 제외.
     // PiP 카드는 그 창의 requestAnimationFrame 을 쓴다(본 창이 가려져 멈춰 있어도 동작).
-    if (!isBoard) {
-      const raf = (ownerDoc.defaultView || window).requestAnimationFrame || requestAnimationFrame;
-      raf(() => autoResizeTextarea(bodyInput));
+    if (!isBoard && !hasChecklist) {
+      (ownerDoc.defaultView || window).requestAnimationFrame(() => autoResizeTextarea(bodyInput));
     }
 
     return card;
