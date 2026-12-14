@@ -1,7 +1,7 @@
 "use strict";
 
 // 앱 버전. 새 버전을 배포할 때 sw.js 의 VERSION(→ CACHE_NAME)과 같은 값으로 함께 올린다.
-const APP_VERSION = "v11";
+const APP_VERSION = "v12";
 
 (() => {
   // ===== Constants =====
@@ -801,7 +801,9 @@ const APP_VERSION = "v11";
     createNote({
       title: src.title ? `${src.title} (복사)` : "",
       body: src.body,
-      items: (src.items || []).map((it) => ({ id: randomId("c"), text: it.text, done: it.done })),
+      items: normalizeChecklistIndents(
+        (src.items || []).map((it) => ({ id: randomId("c"), text: it.text, done: it.done, indent: it.indent, collapsed: it.collapsed }))
+      ),
       color: src.color,
       pinned: false,
       x: (src.x || 28) + 28,
@@ -881,11 +883,15 @@ const APP_VERSION = "v11";
       title: typeof raw.title === "string" ? raw.title : "",
       body: typeof raw.body === "string" ? raw.body : "",
       items: Array.isArray(raw.items)
-        ? raw.items.map((it) => ({
-            id: String(it.id || randomId("c")),
-            text: typeof it.text === "string" ? it.text : "",
-            done: Boolean(it.done)
-          }))
+        ? normalizeChecklistIndents(
+            raw.items.map((it) => ({
+              id: String(it.id || randomId("c")),
+              text: typeof it.text === "string" ? it.text : "",
+              done: Boolean(it.done),
+              indent: it.indent,
+              collapsed: it.collapsed
+            }))
+          )
         : [],
       color: COLORS.includes(raw.color) ? raw.color : "yellow",
       pinned: Boolean(raw.pinned),
@@ -1886,9 +1892,33 @@ const APP_VERSION = "v11";
       const listWrap = ownerDoc.createElement("div");
       listWrap.className = "note-checklist";
 
+      let parentCollapsed = false;
       note.items.forEach((item, index) => {
         const row = ownerDoc.createElement("div");
-        row.className = `check-row${item.done ? " done" : ""}`;
+        const isSub = index > 0 && item.indent === 1;
+        const canIndent = index > 0 && !isSub;
+        row.className = `check-row${item.done ? " done" : ""}${isSub ? " sub" : ""}`;
+        row.dataset.itemId = item.id;
+        // 접힌 상위 항목의 하위 항목은 지우지 않고 숨긴다(끌기 계산이 행과 항목을 1:1로 맞춰 쓰기 때문)
+        if (isSub) row.hidden = parentCollapsed;
+        else parentCollapsed = Boolean(item.collapsed);
+        const [, blockEnd] = getChecklistBlock(note.items, index);
+        const subItems = isSub ? [] : note.items.slice(index + 1, blockEnd);
+
+        // ⠿ 손잡이: 끌어서 순서 이동(터치·마우스). 포커스된 상태에서 ↑/↓ 키로도 이동.
+        const handle = ownerDoc.createElement("button");
+        handle.type = "button";
+        handle.className = "check-handle";
+        handle.title = "끌어서 순서 이동";
+        handle.setAttribute("aria-label", "순서 이동 (위·아래 화살표 키)");
+        handle.textContent = "⠿";
+        handle.addEventListener("keydown", (e) => {
+          if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+            e.preventDefault();
+            moveChecklistItem(note.id, item.id, e.key === "ArrowUp" ? -1 : 1, ownerDoc, ".check-handle");
+          }
+        });
+        attachChecklistDrag(handle, listWrap, note.id, item.id);
 
         const cb = ownerDoc.createElement("input");
         cb.type = "checkbox";
@@ -1901,6 +1931,10 @@ const APP_VERSION = "v11";
         };
 
         cb.addEventListener("change", () => {
+          if (subItems.length > 0) {
+            setChecklistDone(note.id, item.id, cb.checked, ownerDoc);
+            return;
+          }
           const cur = state.notes[note.id];
           const target = findItem();
           if (!cur || !target) return;
@@ -1928,13 +1962,35 @@ const APP_VERSION = "v11";
           updateNote(note.id, { items: cur.items }, { rerender: false });
         });
         textInput.addEventListener("keydown", (e) => {
-          if (e.key === "Enter" && !e.isComposing) {
+          if (e.isComposing) return;
+          if (e.key === "Enter") {
             e.preventDefault();
-            addChecklistItem(note.id, ownerDoc, index + 1);
+            addChecklistItem(note.id, ownerDoc, item.id);
           } else if (e.key === "Backspace" && textInput.value === "") {
             e.preventDefault();
-            removeChecklistItem(note.id, index, ownerDoc);
+            // 빈 하위 항목은 먼저 바깥으로 빼고, 빈 상위 항목은 지운다
+            if (isSub) setChecklistIndent(note.id, item.id, 0, ownerDoc);
+            else removeChecklistItem(note.id, item.id, ownerDoc);
+          } else if (e.key === "Tab" && (e.shiftKey ? isSub : canIndent)) {
+            // 바꿀 수 없을 때(첫 항목의 Tab 등)는 원래대로 포커스를 옮긴다
+            e.preventDefault();
+            setChecklistIndent(note.id, item.id, e.shiftKey ? 0 : 1, ownerDoc);
+          } else if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+            e.preventDefault();
+            moveChecklistItem(note.id, item.id, e.key === "ArrowUp" ? -1 : 1, ownerDoc);
           }
+        });
+
+        // ↳ 하위 항목으로 넣기 / ↰ 바깥으로 빼기 (첫 항목은 넣을 상위 항목이 없어 숨김)
+        const indentBtn = ownerDoc.createElement("button");
+        indentBtn.type = "button";
+        indentBtn.className = "check-indent";
+        indentBtn.textContent = isSub ? "↰" : "↳";
+        indentBtn.title = isSub ? "상위 항목으로 빼기 (Shift+Tab)" : "하위 항목으로 넣기 (Tab)";
+        indentBtn.setAttribute("aria-label", indentBtn.title);
+        if (index === 0) indentBtn.hidden = true;
+        indentBtn.addEventListener("click", () => {
+          setChecklistIndent(note.id, item.id, isSub ? 0 : 1, ownerDoc);
         });
 
         const delItemBtn = ownerDoc.createElement("button");
@@ -1943,10 +1999,39 @@ const APP_VERSION = "v11";
         delItemBtn.title = "항목 삭제";
         delItemBtn.textContent = "×";
         delItemBtn.addEventListener("click", () => {
-          removeChecklistItem(note.id, index, ownerDoc);
+          removeChecklistItem(note.id, item.id, ownerDoc);
         });
 
-        row.append(cb, textInput, delItemBtn);
+        row.append(handle);
+        if (!isSub) {
+          // ▾/▸ 하위 항목 접기·펼치기. 하위 항목이 없으면 자리만 차지해 체크 칸 줄을 맞춘다.
+          const foldBtn = ownerDoc.createElement("button");
+          foldBtn.type = "button";
+          foldBtn.className = "check-fold";
+          foldBtn.textContent = item.collapsed ? "▸" : "▾";
+          foldBtn.title = item.collapsed ? "하위 항목 펼치기" : "하위 항목 접기";
+          foldBtn.setAttribute("aria-label", foldBtn.title);
+          foldBtn.setAttribute("aria-expanded", String(!item.collapsed));
+          if (subItems.length === 0) {
+            foldBtn.classList.add("is-empty");
+            foldBtn.tabIndex = -1;
+            foldBtn.setAttribute("aria-hidden", "true");
+          }
+          foldBtn.addEventListener("click", () => {
+            toggleChecklistCollapse(note.id, item.id, ownerDoc);
+          });
+          row.append(foldBtn);
+        }
+        row.append(cb, textInput);
+        if (item.collapsed) {
+          // 접혀 있을 때 숨은 하위 항목의 진행 상황(완료/전체)
+          const foldCount = ownerDoc.createElement("span");
+          foldCount.className = "check-fold-count";
+          foldCount.textContent = `${subItems.filter((it) => it.done).length}/${subItems.length}`;
+          foldCount.title = "숨은 하위 항목 (완료/전체)";
+          row.append(foldCount);
+        }
+        row.append(indentBtn, delItemBtn);
         listWrap.appendChild(row);
       });
 
@@ -2000,42 +2085,244 @@ const APP_VERSION = "v11";
     return card;
   }
 
-  function addChecklistItem(noteId, ownerDoc = document, insertIndex = null) {
-    const note = state.notes[noteId];
-    if (!note) return;
-    if (!Array.isArray(note.items)) note.items = [];
-    const newItem = { id: randomId("c"), text: "", done: false };
-    if (insertIndex !== null && insertIndex >= 0 && insertIndex <= note.items.length) {
-      note.items.splice(insertIndex, 0, newItem);
-    } else {
-      note.items.push(newItem);
-    }
-    updateNote(noteId, { items: note.items }, { rerender: true, debounceMs: 400 });
-    syncPipContent({ force: true });
+  // ===== Checklist (순서 이동 · 하위 항목) =====
+  // 항목은 평평한 배열이고 indent(0=상위, 1=하위)로 단계를 나타낸다.
+  // 하위 항목은 바로 앞의 상위 항목에 속한다. 첫 항목은 항상 상위 항목이다.
+  // collapsed(하위 항목 접힘)는 하위 항목이 딸린 상위 항목에만 남긴다.
+  function normalizeChecklistIndents(items) {
+    items.forEach((it, i) => {
+      it.indent = i > 0 && it.indent === 1 ? 1 : 0;
+    });
+    items.forEach((it, i) => {
+      const hasSubs = it.indent === 0 && items[i + 1] && items[i + 1].indent === 1;
+      if (!hasSubs || it.collapsed !== true) delete it.collapsed;
+    });
+    return items;
+  }
 
+  // 항목이 접힌 상위 항목 밑에 있으면 펼쳐서 보이게 한다(추가·이동·들여쓰기 직후).
+  function revealChecklistItem(items, itemId) {
+    let idx = items.findIndex((it) => it.id === itemId);
+    if (idx < 0 || items[idx].indent !== 1) return;
+    while (idx > 0 && items[idx].indent === 1) idx--;
+    delete items[idx].collapsed;
+  }
+
+  // items[idx] 와 함께 움직이는 범위 [start, end): 상위 항목이면 딸린 하위 항목까지.
+  function getChecklistBlock(items, idx) {
+    let end = idx + 1;
+    if (items[idx].indent !== 1) {
+      while (end < items.length && items[end].indent === 1) end++;
+    }
+    return [idx, end];
+  }
+
+  // [start, end) 묶음을 떼어 낸 나머지 배열의 pos 위치에 다시 끼운 새 배열.
+  function moveChecklistBlock(items, start, end, pos) {
+    const rest = items.slice(0, start).concat(items.slice(end));
+    return rest.slice(0, pos).concat(items.slice(start, end), rest.slice(pos));
+  }
+
+  function focusChecklistItem(ownerDoc, itemId, selector = ".check-text") {
     requestAnimationFrame(() => {
       const targetDoc = ui.activePip && ownerDoc === ui.activePip.win.document ? ui.activePip.win.document : document;
-      const input = targetDoc.querySelector(`.check-text[data-item-id="${newItem.id}"]`);
-      if (input) input.focus();
+      const el = targetDoc.querySelector(`.check-row[data-item-id="${itemId}"] ${selector}`);
+      if (el) el.focus();
     });
   }
 
-  function removeChecklistItem(noteId, index, ownerDoc = document) {
-    const note = state.notes[noteId];
-    if (!note || !Array.isArray(note.items)) return;
-    note.items.splice(index, 1);
-    updateNote(noteId, { items: note.items }, { rerender: true, debounceMs: 400 });
+  function commitChecklist(noteId, items, ownerDoc, focusItemId = null, focusSelector) {
+    normalizeChecklistIndents(items);
+    if (focusItemId) revealChecklistItem(items, focusItemId);
+    updateNote(noteId, { items }, { rerender: true, debounceMs: 400 });
     syncPipContent({ force: true });
+    if (focusItemId) focusChecklistItem(ownerDoc, focusItemId, focusSelector);
+  }
 
-    if (note.items.length > 0) {
-      const prevIdx = Math.max(0, index - 1);
-      const targetId = note.items[prevIdx].id;
-      requestAnimationFrame(() => {
-        const targetDoc = ui.activePip && ownerDoc === ui.activePip.win.document ? ui.activePip.win.document : document;
-        const input = targetDoc.querySelector(`.check-text[data-item-id="${targetId}"]`);
-        if (input) input.focus();
-      });
+  function findChecklistIndex(noteId, itemId) {
+    const note = state.notes[noteId];
+    if (!note || !Array.isArray(note.items)) return { note: null, idx: -1 };
+    return { note, idx: note.items.findIndex((it) => it.id === itemId) };
+  }
+
+  // afterItemId 가 있으면 그 바로 뒤에 넣는다. 하위 항목 뒤이거나 하위 항목이 딸린 (펼친) 상위 항목 뒤면 하위 항목으로.
+  function addChecklistItem(noteId, ownerDoc = document, afterItemId = null) {
+    const note = state.notes[noteId];
+    if (!note) return;
+    if (!Array.isArray(note.items)) note.items = [];
+    const newItem = { id: randomId("c"), text: "", done: false, indent: 0 };
+    const idx = afterItemId ? note.items.findIndex((it) => it.id === afterItemId) : -1;
+    if (idx >= 0 && note.items[idx].collapsed) {
+      // 접힌 상위 항목 뒤에서는 펼치지 않고, 접힌 묶음 다음에 새 상위 항목으로
+      note.items.splice(getChecklistBlock(note.items, idx)[1], 0, newItem);
+    } else if (idx >= 0) {
+      const next = note.items[idx + 1];
+      newItem.indent = note.items[idx].indent === 1 || (next && next.indent === 1) ? 1 : 0;
+      note.items.splice(idx + 1, 0, newItem);
+    } else {
+      note.items.push(newItem);
     }
+    commitChecklist(noteId, note.items, ownerDoc, newItem.id);
+  }
+
+  // 상위 항목을 지우면 딸린 하위 항목은 지우지 않고 상위 항목으로 올린다.
+  function removeChecklistItem(noteId, itemId, ownerDoc = document) {
+    const { note, idx } = findChecklistIndex(noteId, itemId);
+    if (idx < 0) return;
+    const items = note.items;
+    if (items[idx].indent !== 1) {
+      for (let j = idx + 1; j < items.length && items[j].indent === 1; j++) items[j].indent = 0;
+    }
+    items.splice(idx, 1);
+    const focusId = items.length > 0 ? items[Math.max(0, idx - 1)].id : null;
+    commitChecklist(noteId, items, ownerDoc, focusId);
+  }
+
+  // 상위 항목을 체크·해제하면 딸린 하위 항목도 같은 상태로 바꾼다.
+  function setChecklistDone(noteId, itemId, done, ownerDoc = document) {
+    const { note, idx } = findChecklistIndex(noteId, itemId);
+    if (idx < 0) return;
+    const [start, end] = getChecklistBlock(note.items, idx);
+    for (let j = start; j < end; j++) note.items[j].done = done;
+    commitChecklist(noteId, note.items, ownerDoc, itemId, 'input[type="checkbox"]');
+  }
+
+  function toggleChecklistCollapse(noteId, itemId, ownerDoc = document) {
+    const { note, idx } = findChecklistIndex(noteId, itemId);
+    if (idx < 0) return;
+    note.items[idx].collapsed = !note.items[idx].collapsed;
+    commitChecklist(noteId, note.items, ownerDoc, itemId, ".check-fold");
+  }
+
+  function setChecklistIndent(noteId, itemId, indent, ownerDoc = document) {
+    const { note, idx } = findChecklistIndex(noteId, itemId);
+    if (idx < 0 || (indent === 1 && idx === 0)) return;
+    if ((note.items[idx].indent === 1 ? 1 : 0) === indent) return;
+    note.items[idx].indent = indent;
+    commitChecklist(noteId, note.items, ownerDoc, itemId);
+  }
+
+  // dir: -1 위로, +1 아래로. 상위 항목은 하위 항목과 함께 이웃 묶음과 자리를 바꾸고,
+  // 하위 항목은 한 칸씩 움직인다(상위 항목을 넘어가면 다른 상위 항목 밑으로 들어간다).
+  function moveChecklistItem(noteId, itemId, dir, ownerDoc = document, focusSelector = ".check-text") {
+    const { note, idx } = findChecklistIndex(noteId, itemId);
+    if (idx < 0) return;
+    const items = note.items;
+    const [start, end] = getChecklistBlock(items, idx);
+    let pos;
+    if (items[idx].indent === 1) {
+      pos = idx + dir;
+      if (pos < 1 || pos > items.length - 1) return;
+    } else if (dir < 0) {
+      if (start === 0) return;
+      pos = start - 1;
+      while (pos > 0 && items[pos].indent === 1) pos--;
+    } else {
+      if (end >= items.length) return;
+      const [, nextEnd] = getChecklistBlock(items, end);
+      pos = start + (nextEnd - end);
+    }
+    commitChecklist(noteId, moveChecklistBlock(items, start, end, pos), ownerDoc, itemId, focusSelector);
+  }
+
+  // ⠿ 손잡이를 끌어서 순서를 바꾼다(Pointer Events: 마우스·터치·펜 공통).
+  function attachChecklistDrag(handle, listWrap, noteId, itemId) {
+    handle.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      const { note, idx } = findChecklistIndex(noteId, itemId);
+      if (idx < 0) return;
+      const items = note.items.slice();
+      const idsAtStart = items.map((it) => it.id).join();
+      const rows = Array.from(listWrap.querySelectorAll(".check-row"));
+      if (rows.length !== items.length || rows.some((r, i) => r.dataset.itemId !== items[i].id)) return;
+      e.preventDefault();
+
+      const [start, end] = getChecklistBlock(items, idx);
+      const isSub = items[idx].indent === 1;
+      const draggedRows = rows.slice(start, end);
+      const restItems = items.slice(0, start).concat(items.slice(end));
+      const restRows = rows.slice(0, start).concat(rows.slice(end));
+      // 접혀 숨은 행은 크기가 0이므로, 바로 앞의 보이는 행(접힌 상위 항목) 위치를 대신 쓴다
+      const restRects = [];
+      restRows.forEach((r, i) => {
+        restRects.push(r.hidden && i > 0 ? restRects[i - 1] : r.getBoundingClientRect());
+      });
+      const listTop = listWrap.getBoundingClientRect().top;
+
+      // 놓을 수 있는 자리(나머지 배열 기준 위치)와 그 경계선 높이.
+      // 숨은 행 바로 앞자리는 빼서, 접힌 묶음 안에는 끝(묶음 바로 뒤)으로만 들어가게 한다.
+      const slots = [];
+      for (let pos = 0; pos <= restItems.length; pos++) {
+        const allowed = isSub ? pos >= 1 : pos === restItems.length || restItems[pos].indent !== 1;
+        if (!allowed || (pos < restRows.length && restRows[pos].hidden)) continue;
+        const prev = pos > 0 ? restRects[pos - 1].bottom : null;
+        const next = pos < restItems.length ? restRects[pos].top : null;
+        // 위·아래 항목 사이의 가운데. 맨 앞·맨 뒤는 이웃한 한쪽 경계.
+        let y;
+        if (prev === null) y = next;
+        else if (next === null) y = prev;
+        else y = (prev + next) / 2;
+        slots.push({ pos, y });
+      }
+      if (slots.length === 0) return;
+
+      const ownerDoc = handle.ownerDocument;
+      const line = ownerDoc.createElement("div");
+      line.className = "check-drop-line";
+      line.hidden = true;
+      const startY = e.clientY;
+      let active = false;
+      let target = start;
+
+      const onMove = (ev) => {
+        const dy = ev.clientY - startY;
+        if (!active) {
+          if (Math.abs(dy) < 4) return;
+          active = true;
+          listWrap.classList.add("is-dragging");
+          listWrap.appendChild(line);
+          draggedRows.forEach((r) => r.classList.add("dragging"));
+        }
+        draggedRows.forEach((r) => {
+          r.style.transform = `translateY(${dy}px)`;
+        });
+        let best = slots[0];
+        for (const s of slots) {
+          if (Math.abs(s.y - ev.clientY) < Math.abs(best.y - ev.clientY)) best = s;
+        }
+        target = best.pos;
+        line.hidden = target === start;
+        line.style.top = `${best.y - listTop}px`;
+      };
+
+      const finish = (commit) => {
+        handle.removeEventListener("pointermove", onMove);
+        handle.removeEventListener("pointerup", onUp);
+        handle.removeEventListener("pointercancel", onCancel);
+        listWrap.classList.remove("is-dragging");
+        line.remove();
+        draggedRows.forEach((r) => {
+          r.classList.remove("dragging");
+          r.style.transform = "";
+        });
+        if (!commit || !active || target === start) return;
+        // 끄는 동안 다른 기기에서 목록이 바뀌었으면 적용하지 않는다
+        const cur = state.notes[noteId];
+        if (!cur || !Array.isArray(cur.items) || cur.items.map((it) => it.id).join() !== idsAtStart) return;
+        commitChecklist(noteId, moveChecklistBlock(cur.items, start, end, target), ownerDoc, itemId, ".check-handle");
+      };
+      const onUp = () => finish(true);
+      const onCancel = () => finish(false);
+
+      try {
+        handle.setPointerCapture(e.pointerId);
+      } catch {
+        // 캡처를 못 해도 손잡이 위에서는 동작한다
+      }
+      handle.addEventListener("pointermove", onMove);
+      handle.addEventListener("pointerup", onUp);
+      handle.addEventListener("pointercancel", onCancel);
+    });
   }
 
   // ===== Freeboard Drag & Resize (Pointer Events) =====
