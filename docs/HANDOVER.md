@@ -1,5 +1,30 @@
 # 인수인계장
 
+## 지금 상태와 이번 변경 (v17, 빠른 파일 보내기)
+
+- 동기화 파일 탭 맨 위에 `#quick-send`(빠른 보내기)를 추가했다. 기존 저장소 연결 UI(`#connection`·`.file-actions`·`#transfer`·`#catalog`)는 지우지 않고 아래 `<details id="long-term">`("오래 보관(저장 서버 필요)", 기본 접힘) 안으로 옮겼다. `attachmentCloud`와 관련 코드는 그대로다. 빠른 보내기는 `attachmentCloud`를 참조하지 않는다.
+- app.js `// ===== 빠른 파일 보내기` 블록(`refreshFiles` 아래):
+  - 토픽: `"mmf1_" + SHA-256("my-memo-file-topic-v1:" + 정규화 코드)` 16진수 앞 28자.
+  - 키: PBKDF2(정규화 코드, salt `"my-memo-file-e2ee-salt-v1:" + topicHex`, 100,000회, SHA-256)로 만든 AES-GCM 256 키. 메모 동기화 키와는 다르다.
+  - 조각: 1,900,000바이트마다 새 IV로 암호화하고 AAD는 `mmf1:<파일id>:<조각번호>`다. `iv(12)+암호문` 형태로 `PUT {relay}/{topic}`을 보내며 헤더는 `Filename: <파일id>-<n>.bin`이다. 실제 이름은 암호화된 목록 항목에만 넣는다.
+  - 목록 항목: JSON `{type:"mmf1-file", id, name, size, mime, parts[URL], expires(가장 이른 attachment.expires, 유닉스 초), device, deviceId, sentAt, noteId?}`를 `encryptPayload`(`v1.iv.ct` base64url) 형식으로 같은 토픽에 POST한다. 4096바이트 이상이면 거절한다. 올리기 전에 긴 URL을 가정해 크기를 미리 계산한다.
+  - 받기: `GET {relay}/{topic}/json?poll=1&since=all`. 다음 시점에 확인한다: 탭을 열 때, 화면을 보고 있는 동안 1분마다, 화면이 다시 보일 때, 새로고침을 누를 때. `attachment`가 있는 메시지와 복호화·형식 오류는 무시한다. 만료된 항목은 숨긴다. 남은 시간은 글자와 아래 띠 길이로 보여 준다.
+  - 다운로드: 조각을 받아 복호화한 뒤 Blob으로 합친다. 숨긴 `a[download]`를 DOM에 붙여 클릭하고 60초 뒤 URL을 해제한다.
+  - 413: `QuickLimitError` 안내.
+  - noteId: 파일 탭으로 오기 직전 탭에서 선택한 메모 id를 넣는다.
+  - 보낸 기기 이름: UA로 추정한 iPad, iPhone, Mac 등.
+- 메모 동기화 토픽·SSE·폴링 코드는 바꾸지 않았다. `APP_VERSION`과 sw.js `VERSION`을 v17로 올렸다. README·USER_GUIDE에 '빠른 파일 보내기' 절을 추가했다.
+
+### 남은 일과 미확인 사항
+
+- 이 실행 환경에서는 `node` 실행 권한이 없어 `node --check app.js sw.js`를 돌리지 못했다. 코드를 눈으로 다시 읽어 검토했다. 배포 전에 `node --check app.js && node --check sw.js`를 실행할 것.
+- 실제 ntfy.sh 업로드·다운로드와 두 기기 간 전송은 확인하지 못했다. 브라우저·iPad·iPhone에서 아래 항목도 확인하지 못했다:
+  - 화면과 세 테마
+  - iOS Safari 저장
+- 취소하거나 실패했을 때 이미 올린 조각은 지울 수 없다. ntfy가 3시간 뒤 지운다.
+- 개인 ntfy 서버의 첨부 URL이 아주 길면, 미리 계산한 목록 크기보다 실제 크기가 커질 수 있다. 이때는 조각을 다 올린 뒤에 거절된다.
+- 작업 트리에서는 `attachment-cloud.js`·`attachment-server/`가 삭제된 상태로 보인다. 맞추기 과정에서 빠진 것이며 이번 작업에서 건드리지 않았다.
+
 ## 구조 파악·검토 (2026-12-14, 코드 변경 없음)
 
 - 구성: `index.html`(상단 바, 체크리스트·메모·동기화 파일 세 탭, 위젯 화면, 동기화·위젯·스냅샷 모달) · `style.css`(테마 변수, 포스트잇, 끝부분 2000행 근처에 세 탭 배치 규칙) · `app.js`(맨 위 `attachmentCloud` 파일 암호화 클라이언트, 그 아래 하나의 즉시 실행 함수 안에 저장 → 테마·위젯 설정 → 메모 CRUD → ntfy E2EE 동기화 → 스냅샷 → 렌더링·탭(`page`, `selection`) → 체크리스트 → 위젯·PiP → 이벤트 → 서비스 워커·버전 확인 → `init`) · `sw.js`(앱 셸 캐시, 버전 문자열) · `manifest.json`.
