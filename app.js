@@ -1,7 +1,7 @@
 "use strict";
 
 // 앱 버전. 새 버전을 배포할 때 sw.js 의 VERSION(→ CACHE_NAME)과 같은 값으로 함께 올린다.
-const APP_VERSION = "v12";
+const APP_VERSION = "v13";
 
 (() => {
   // ===== Constants =====
@@ -1634,6 +1634,7 @@ const APP_VERSION = "v12";
   // 체크리스트 항목 추가·삭제처럼 구조가 바뀌는 것은 포커스가 빠질 때 전체 렌더로 반영한다.
   function syncCardFields(card, note, activeEl) {
     if (!card || !note) return;
+    refreshHistoryButtons(card, checklistHistory(note));
     card.dataset.color = note.color || "yellow";
     const titleEl = card.querySelector(".note-title");
     const bodyEl = card.querySelector(".note-body");
@@ -1824,6 +1825,14 @@ const APP_VERSION = "v12";
     const card = ownerDoc.createElement("article");
     card.className = "note-card";
     card.dataset.id = note.id;
+    card.addEventListener("keydown", e => {
+      if (e.isComposing || e.altKey || !(e.ctrlKey || e.metaKey) ||
+          !e.target.closest(".note-checklist, .check-tools, .note-check-btn")) return;
+      const key = e.key.toLowerCase();
+      if (key !== "z" && key !== "y") return;
+      e.preventDefault();
+      restoreChecklist(note.id, key === "y" || e.shiftKey, ownerDoc);
+    });
     card.dataset.color = note.color || "yellow";
 
     // Header
@@ -2003,6 +2012,11 @@ const APP_VERSION = "v12";
 
     // Checklist section (rendered if note has items)
     const hasChecklist = Array.isArray(note.items) && note.items.length > 0;
+    if (hasChecklist) content.append(createBodyDivider(note.id, bodyInput));
+    const history = checklistHistory(note);
+    if (hasChecklist || history.past.length || history.future.length) {
+      content.append(createChecklistTools(note, ownerDoc, history));
+    }
     if (hasChecklist) {
       const listWrap = ownerDoc.createElement("div");
       listWrap.className = "note-checklist";
@@ -2039,28 +2053,8 @@ const APP_VERSION = "v12";
         cb.type = "checkbox";
         cb.checked = Boolean(item.done);
         cb.setAttribute("aria-label", "완료 표시");
-        // 항목은 위치(index)가 아니라 id 로 찾는다. 편집 중 원격에서 항목이 바뀌어도 엉뚱한 항목을 고치지 않게.
-        const findItem = () => {
-          const cur = state.notes[note.id];
-          return cur && Array.isArray(cur.items) ? cur.items.find((it) => it.id === item.id) : null;
-        };
-
         cb.addEventListener("change", () => {
-          if (subItems.length > 0) {
-            setChecklistDone(note.id, item.id, cb.checked, ownerDoc);
-            return;
-          }
-          const cur = state.notes[note.id];
-          const target = findItem();
-          if (!cur || !target) return;
-          target.done = cb.checked;
-          row.classList.toggle("done", cb.checked);
-          const badge = card.querySelector(".note-badge");
-          if (badge) {
-            const doneCount = cur.items.filter((i) => i.done).length;
-            badge.textContent = `${doneCount}/${cur.items.length}`;
-          }
-          updateNote(note.id, { items: cur.items }, { rerender: false, debounceMs: 300 });
+          setChecklistDone(note.id, item.id, cb.checked, ownerDoc);
         });
 
         const textInput = ownerDoc.createElement("input");
@@ -2069,12 +2063,18 @@ const APP_VERSION = "v12";
         textInput.placeholder = "할 일 입력...";
         textInput.value = item.text || "";
         textInput.dataset.itemId = item.id;
+        const typingGroup = Symbol();
         textInput.addEventListener("input", () => {
-          const cur = state.notes[note.id];
-          const target = findItem();
-          if (!cur || !target) return;
-          target.text = textInput.value;
-          updateNote(note.id, { items: cur.items }, { rerender: false });
+          const { note: draft, idx } = findChecklistIndex(note.id, item.id);
+          if (idx < 0) return;
+          draft.items[idx].text = textInput.value;
+          recordChecklist(note.id, draft.items, typingGroup);
+          updateNote(note.id, { items: draft.items }, { rerender: false });
+          refreshHistoryButtons(card, checklistHistory(state.notes[note.id]));
+        });
+        textInput.addEventListener("blur", () => {
+          const history = histories.get(note.id);
+          if (history?.typing === typingGroup) history.typing = null;
         });
         textInput.addEventListener("keydown", (e) => {
           if (e.isComposing) return;
@@ -2159,7 +2159,7 @@ const APP_VERSION = "v12";
       });
       listWrap.appendChild(addMoreBtn);
 
-      content.append(createBodyDivider(note.id, bodyInput), listWrap);
+      content.append(listWrap);
     }
 
     // Footer
@@ -2238,32 +2238,172 @@ const APP_VERSION = "v12";
   }
 
   function focusChecklistItem(ownerDoc, itemId, selector = ".check-text") {
-    requestAnimationFrame(() => {
+    (ownerDoc.defaultView || window).requestAnimationFrame(() => {
       const targetDoc = ui.activePip && ownerDoc === ui.activePip.win.document ? ui.activePip.win.document : document;
       const el = targetDoc.querySelector(`.check-row[data-item-id="${itemId}"] ${selector}`);
       if (el) el.focus();
     });
   }
 
+  // 목록 수정은 복사본에서만 수행한다. 외부에서 목록이 교체되면 이전 기록을 폐기한다.
+  const histories = new Map();
+  const copyItems = items => items.map(item => ({ ...item }));
+
+  function checklistHistory(note) {
+    let history = histories.get(note.id);
+    const current = note.items || [];
+    if (!history || (history.current !== current &&
+        JSON.stringify(history.current) !== JSON.stringify(current))) {
+      history = { past: [], future: [], current, typing: null };
+      histories.set(note.id, history);
+    }
+    return history;
+  }
+
+  function recordChecklist(noteId, items, typing = null) {
+    const history = checklistHistory(state.notes[noteId]);
+    if (JSON.stringify(history.current) === JSON.stringify(items)) return;
+    if (!typing || history.typing !== typing) {
+      history.past.push(history.current);
+      if (history.past.length > 50) history.past.shift();
+    }
+    history.current = items;
+    history.typing = typing;
+    history.future.length = 0;
+  }
+
+  function refreshHistoryButtons(root, history) {
+    const undo = root.querySelector(".check-undo");
+    const redo = root.querySelector(".check-redo");
+    if (undo) undo.disabled = !history.past.length;
+    if (redo) redo.disabled = !history.future.length;
+  }
+
+  function restoreChecklist(noteId, redo, ownerDoc) {
+    const note = state.notes[noteId];
+    if (!note || note.deleted) return;
+    const history = checklistHistory(note);
+    const from = redo ? history.future : history.past;
+    if (!from.length) return;
+    const active = ownerDoc.activeElement;
+    const itemId = active?.closest(".check-row")?.dataset.itemId;
+    (redo ? history.past : history.future).push(history.current);
+    history.typing = null;
+    history.current = from.pop();
+    updateNote(noteId, { items: copyItems(history.current) }, { rerender: true, debounceMs: 400 });
+    syncPipContent({ force: true });
+    const card = ownerDoc.querySelector(`.note-card[data-id="${noteId}"]`);
+    if (!card) return;
+    const row = Array.from(card.querySelectorAll(".check-row")).find(r => !r.hidden && r.dataset.itemId === itemId);
+    const field = row?.querySelector(".check-text");
+    if (field) {
+      field.focus();
+      field.setSelectionRange(field.value.length, field.value.length);
+    } else {
+      card.querySelector(".check-tools button:enabled")?.focus();
+    }
+  }
+
+  function moveToParent(noteId, itemId, parentId, ownerDoc) {
+    const { note, idx } = findChecklistIndex(noteId, itemId);
+    if (idx < 0 || itemId === parentId) return;
+    const items = note.items;
+    const [, end] = getChecklistBlock(items, idx);
+    const block = items.splice(idx, end - idx);
+    const parent = items.findIndex(it => it.id === parentId && it.indent !== 1);
+    if (parent < 0) return;
+    block[0].indent = 1;
+    items.splice(getChecklistBlock(items, parent)[1], 0, ...block);
+    commitChecklist(noteId, items, ownerDoc, itemId);
+  }
+
+  function createChecklistTools(note, doc, history) {
+    const tools = doc.createElement("div");
+    tools.className = "check-tools";
+    function button(label, name, action) {
+      const btn = doc.createElement("button");
+      btn.type = "button";
+      btn.className = name;
+      btn.textContent = label;
+      btn.addEventListener("click", action);
+      tools.append(btn);
+      return btn;
+    }
+    button("↶ 실행 취소", "check-undo", () => restoreChecklist(note.id, false, doc));
+    button("↷ 다시 실행", "check-redo", () => restoreChecklist(note.id, true, doc));
+    refreshHistoryButtons(tools, history);
+    if (note.items?.length > 1) {
+      const move = button("항목 이동", "check-move", () => {
+        const open = panel.hidden;
+        panel.hidden = !open;
+        move.setAttribute("aria-expanded", String(open));
+        if (!open) return;
+        const items = state.notes[note.id].items;
+        const source = doc.createElement("select");
+        const target = doc.createElement("select");
+        source.setAttribute("aria-label", "옮길 항목");
+        target.setAttribute("aria-label", "새 상위 항목");
+        function fill(select, placeholder, filter) {
+          select.replaceChildren();
+          const first = doc.createElement("option");
+          first.value = "";
+          first.textContent = placeholder;
+          select.append(first);
+          items.forEach((item, i) => {
+            if (!filter(item)) return;
+            const option = doc.createElement("option");
+            option.value = item.id;
+            option.textContent = `${i + 1}. ${item.indent ? "↳ " : ""}${item.text || "(빈 항목)"}`;
+            select.append(option);
+          });
+        }
+        const parents = items.filter(it => !it.indent);
+        fill(source, "옮길 항목 선택", it => it.indent || parents.length > 1);
+        const apply = doc.createElement("button");
+        apply.type = "button";
+        apply.textContent = "하위로 이동";
+        const updateTargets = () => {
+          fill(target, "새 상위 항목 선택", it => !it.indent && it.id !== source.value);
+          target.disabled = !source.value;
+          apply.disabled = true;
+        };
+        source.onchange = updateTargets;
+        target.onchange = () => { apply.disabled = !target.value; };
+        apply.onclick = () => moveToParent(note.id, source.value, target.value, doc);
+        updateTargets();
+        panel.replaceChildren(source, target, "딸린 항목도 같은 단계로 함께 이동합니다.", apply);
+        source.focus();
+      });
+      move.setAttribute("aria-expanded", "false");
+      const panel = doc.createElement("div");
+      panel.className = "check-move-panel";
+      panel.hidden = true;
+      tools.append(panel);
+    }
+    return tools;
+  }
+
   function commitChecklist(noteId, items, ownerDoc, focusItemId = null, focusSelector) {
     normalizeChecklistIndents(items);
     if (focusItemId) revealChecklistItem(items, focusItemId);
+    recordChecklist(noteId, items);
     updateNote(noteId, { items }, { rerender: true, debounceMs: 400 });
     syncPipContent({ force: true });
     if (focusItemId) focusChecklistItem(ownerDoc, focusItemId, focusSelector);
+    else ownerDoc.querySelector(`.note-card[data-id="${noteId}"] .check-undo`)?.focus();
   }
 
   function findChecklistIndex(noteId, itemId) {
     const note = state.notes[noteId];
     if (!note || !Array.isArray(note.items)) return { note: null, idx: -1 };
-    return { note, idx: note.items.findIndex((it) => it.id === itemId) };
+    return { note: { items: copyItems(note.items) }, idx: note.items.findIndex((it) => it.id === itemId) };
   }
 
   // afterItemId 가 있으면 그 바로 뒤에 넣는다. 하위 항목 뒤이거나 하위 항목이 딸린 (펼친) 상위 항목 뒤면 하위 항목으로.
   function addChecklistItem(noteId, ownerDoc = document, afterItemId = null) {
-    const note = state.notes[noteId];
-    if (!note) return;
-    if (!Array.isArray(note.items)) note.items = [];
+    const current = state.notes[noteId];
+    if (!current) return;
+    const note = { items: copyItems(current.items || []) };
     const newItem = { id: randomId("c"), text: "", done: false, indent: 0 };
     const idx = afterItemId ? note.items.findIndex((it) => it.id === afterItemId) : -1;
     if (idx >= 0 && note.items[idx].collapsed) {
@@ -2423,7 +2563,7 @@ const APP_VERSION = "v12";
         // 끄는 동안 다른 기기에서 목록이 바뀌었으면 적용하지 않는다
         const cur = state.notes[noteId];
         if (!cur || !Array.isArray(cur.items) || cur.items.map((it) => it.id).join() !== idsAtStart) return;
-        commitChecklist(noteId, moveChecklistBlock(cur.items, start, end, target), ownerDoc, itemId, ".check-handle");
+        commitChecklist(noteId, moveChecklistBlock(copyItems(cur.items), start, end, target), ownerDoc, itemId, ".check-handle");
       };
       const onUp = () => finish(true);
       const onCancel = () => finish(false);
