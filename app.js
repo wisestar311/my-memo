@@ -1,124 +1,7 @@
 "use strict";
 
 // 앱 버전. 새 버전을 배포할 때 sw.js 의 VERSION(→ CACHE_NAME)과 같은 값으로 함께 올린다.
-const APP_VERSION = "v21";
-
-const attachmentCloud = (() => {
-  const chunkBytes = 3_000_000;
-  const maxBytes = 1_000_000_000;
-  const fileId = /^[a-zA-Z0-9_-]{1,100}$/;
-  const encoder = new TextEncoder();
-  const hex = (bytes) => Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
-  const hash = (text) => crypto.subtle.digest("SHA-256", encoder.encode(text));
-
-  function endpointUrl(value) {
-    const url = new URL(value);
-    const isLocal = url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
-    if ((!isLocal && url.protocol !== "https:") || url.username || url.password || url.search || url.hash) {
-      throw new Error("올바른 HTTPS 저장소 주소를 입력해 주세요.");
-    }
-    return url;
-  }
-
-  async function connect(endpoint, code, syncKey) {
-    const url = endpointUrl(endpoint);
-    if (!/^[a-f0-9]{128}$/.test(code) || !syncKey) throw new Error("저장소 연결 코드와 메모 동기화 코드가 필요합니다.");
-    const token = code.slice(0, 64);
-    const secret = code.slice(64);
-    const namespace = await hash(`my-memo-file-room-v1:${secret}:${syncKey}`);
-    const room = hex(namespace);
-    const keyBytes = await hash(`my-memo-file-cipher-v1:${secret}:${syncKey}`);
-    const key = await crypto.subtle.importKey("raw", keyBytes, "AES-GCM", false, ["encrypt", "decrypt"]);
-
-    function cipherOptions(iv, id, part) {
-      return { name: "AES-GCM", iv, additionalData: encoder.encode(`v1:${room}:${id}:${part ?? "manifest"}`) };
-    }
-
-    async function encrypt(data, id, part) {
-      const iv = crypto.getRandomValues(new Uint8Array(12));
-      const payload = await crypto.subtle.encrypt(cipherOptions(iv, id, part), key, data);
-      return new Blob([iv, payload]);
-    }
-
-    async function decrypt(response, id, part) {
-      const encrypted = new Uint8Array(await response.arrayBuffer());
-      return crypto.subtle.decrypt(cipherOptions(encrypted.subarray(0, 12), id, part), key, encrypted.subarray(12));
-    }
-
-    async function request(method, { id, part, cursor, body, signal, allowMissing = false } = {}) {
-      const target = new URL(url);
-      target.searchParams.set("room", room);
-      if (id !== undefined) target.searchParams.set("file", id);
-      if (part !== undefined) target.searchParams.set("part", part);
-      if (cursor) target.searchParams.set("cursor", cursor);
-      const headers = { Authorization: `Bearer ${token}` };
-      if (body) headers["Content-Type"] = "application/octet-stream";
-      const response = await fetch(target, {
-        method, headers, body, signal, cache: "no-store", credentials: "omit", redirect: "error"
-      });
-      if (response.status === 401 || response.status === 403) throw new Error("저장소가 연결 코드를 허용하지 않았습니다.");
-      if (allowMissing && response.status === 404) return null;
-      if (!response.ok) throw new Error(`저장소에 연결할 수 없습니다 (HTTP ${response.status}).`);
-      return response;
-    }
-
-    async function catalog(previous = new Map(), signal) {
-      const records = new Map();
-      const seenCursors = new Set();
-      let cursor;
-      do {
-        const page = await (await request("GET", { cursor, signal })).json();
-        for (const id of page.ids) {
-          if (!fileId.test(id)) continue;
-          let record = previous.get(id);
-          if (!record) {
-            const response = await request("GET", { id, signal, allowMissing: true });
-            if (!response) continue;
-            record = JSON.parse(new TextDecoder().decode(await decrypt(response, id)));
-            if (record.id !== id || typeof record.noteId !== "string" || typeof record.name !== "string" ||
-                !Number.isSafeInteger(record.size) || record.size < 0 || record.size > maxBytes ||
-                !Number.isFinite(record.createdAt)) throw new Error("첨부 정보가 올바르지 않습니다.");
-          }
-          records.set(id, record);
-        }
-        cursor = page.cursor;
-        if (cursor && seenCursors.has(cursor)) throw new Error("첨부 목록을 불러올 수 없습니다.");
-        seenCursors.add(cursor);
-      } while (cursor);
-      return records;
-    }
-
-    async function upload(record, file, signal, progress) {
-      const { id, noteId, name, createdAt } = record;
-      const size = file.size;
-      if (!fileId.test(id) || size > maxBytes) throw new Error("첨부할 수 없는 파일입니다.");
-      for (let offset = 0; offset < size; offset += chunkBytes) {
-        const part = offset / chunkBytes;
-        const plain = await file.slice(offset, offset + chunkBytes).arrayBuffer();
-        await request("PUT", { id, part, body: await encrypt(plain, id, part), signal });
-        progress(Math.min(size, offset + chunkBytes));
-      }
-      const body = await encrypt(encoder.encode(JSON.stringify({ id, noteId, name, size, createdAt })), id);
-      await request("PUT", { id, body, signal });
-    }
-
-    async function download(record, signal) {
-      const { id, size } = record;
-      const parts = [];
-      for (let offset = 0; offset < size; offset += chunkBytes) {
-        const part = offset / chunkBytes;
-        const plain = await decrypt(await request("GET", { id, part, signal }), id, part);
-        if (plain.byteLength !== Math.min(chunkBytes, size - offset)) throw new Error("첨부 파일이 손상되었습니다.");
-        parts.push(new Blob([plain]));
-      }
-      return new Blob(parts, { type: "application/octet-stream" });
-    }
-
-    return { catalog, upload, download };
-  }
-
-  return { connect, maxBytes };
-})();
+const APP_VERSION = "v23";
 
 (() => {
   // ===== Constants =====
@@ -1010,37 +893,6 @@ const attachmentCloud = (() => {
     showToast("포스트잇을 복제했습니다.");
   }
 
-  function arrangeBoardNotes() {
-    // 좁은 화면에서는 자유 보드를 한 줄로만 보여 주므로, 데스크톱 좌표를 바꾸지 않는다.
-    if (isNarrowScreen()) {
-      showToast("자동 정렬은 넓은 화면에서 사용할 수 있습니다.");
-      return;
-    }
-    const notes = getFilteredNotes();
-    const workspace = document.getElementById("workspace");
-    const availW = Math.max(320, (workspace ? workspace.clientWidth : 900) - 40);
-    const cardW = 280;
-    const gap = 22;
-    const cols = Math.max(1, Math.floor((availW + gap) / (cardW + gap)));
-    const now = Date.now();
-
-    notes.forEach((note, idx) => {
-      const col = idx % cols;
-      const row = Math.floor(idx / cols);
-      note.x = 24 + col * (cardW + gap);
-      note.y = 24 + row * 276;
-      note.w = cardW;
-      note.h = 250;
-      note.z = idx + 1;
-      note.updatedAt = now + idx;
-      markNoteDirty(note.id);
-    });
-
-    persistState();
-    renderAll();
-    if (syncCreds) pushFullSnapshot();
-    showToast("포스트잇을 가지런히 정렬했습니다.");
-  }
 
   function mergeNotesList(incomingList) {
     let changed = false;
@@ -1194,7 +1046,6 @@ const attachmentCloud = (() => {
   }
 
   async function refreshSyncConnection({ isNewJoin = false } = {}) {
-    if (fileRoom !== settings.syncKey) disconnectFiles();
     closeEventSource();
     syncCreds = null;
 
@@ -1802,78 +1653,6 @@ const attachmentCloud = (() => {
     renderTitles(choices);
   }
 
-  let storage = null;
-  let fileRoom = null;
-  let records = new Map();
-  let pending = null;
-
-  function fileControls() {
-    for (const id of ["upload", "refresh"]) byId(id).disabled = !storage || !!pending;
-    byId("disconnect-files").disabled = !storage && !pending;
-    byId("connect-files").querySelector("button").disabled = !!pending;
-    byId("catalog").inert = !!pending;
-  }
-
-  function disconnectFiles() {
-    pending?.abort();
-    pending = storage = fileRoom = null;
-    records.clear();
-    byId("catalog").replaceChildren();
-    byId("access").value = "";
-    byId("connection").open = true;
-    byId("transfer").textContent = "저장소를 연결하면 파일 목록이 표시됩니다.";
-    fileControls();
-  }
-
-  async function transfer(message, action) {
-    if (pending) return;
-    const controller = new AbortController();
-    pending = controller;
-    fileControls();
-    const status = byId("transfer");
-    status.textContent = message;
-    try {
-      await action(controller.signal, status);
-    } catch (error) {
-      if (!controller.signal.aborted) {
-        status.textContent = error.name === "OperationError" ? "복호화 실패 · 연결 코드와 파일을 확인하세요." :
-          "전송 실패 · " + error.message;
-      }
-    } finally {
-      if (pending === controller) {
-        pending = null;
-        fileControls();
-      }
-    }
-  }
-
-  async function loadFiles(signal, status, client = storage) {
-    const next = await client.catalog(records, signal);
-    signal.throwIfAborted();
-    records = next;
-    const list = byId("catalog");
-    list.replaceChildren();
-    for (const record of [...records.values()].sort((a,b) => b.createdAt - a.createdAt)) {
-      const button = document.createElement("button");
-      button.textContent = record.name + " · " + record.size.toLocaleString() + " B ↓";
-      button.onclick = () => transfer("다운로드 중…", async (signal, status) => {
-        const blob = await storage.download(record, signal);
-        signal.throwIfAborted();
-        const link = document.createElement("a");
-        link.href = URL.createObjectURL(blob);
-        link.download = record.name;
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(link.href), 60000);
-        status.textContent = "다운로드 요청 완료";
-      });
-      list.append(button);
-    }
-    status.textContent = records.size ? records.size + "개 · 파일명을 눌러 다운로드하세요." : "연결됨 · 파일이 없습니다.";
-  }
-
-  function refreshFiles() {
-    if (storage && !pending) transfer("파일 목록 확인 중…", loadFiles);
-  }
 
   // ===== 빠른 파일 보내기 (ntfy 첨부, 저장 서버 없음) =====
   // 메모 동기화 토픽과 별개인 파일 전용 토픽을 쓴다. 메모 동기화 스트림에는 아무것도 보내지 않는다.
@@ -2211,7 +1990,6 @@ const attachmentCloud = (() => {
         renderAll();
         if (page === "files") {
           refreshQuickList();
-          refreshFiles();
         }
       };
     }
@@ -2231,43 +2009,6 @@ const attachmentCloud = (() => {
       selection.tasks = e.target.value;
       renderAll();
     };
-    byId("connect-files").onsubmit = e => {
-      e.preventDefault();
-      if (pending) return;
-      const code = byId("access").value.trim();
-      disconnectFiles();
-      fileRoom = settings.syncKey;
-      transfer("연결 중…", async (signal, status) => {
-        const client = await attachmentCloud.connect(byId("endpoint").value.trim(), code, fileRoom);
-        signal.throwIfAborted();
-        await loadFiles(signal, status, client);
-        storage = client;
-        byId("connection").open = false;
-      });
-    };
-    byId("disconnect-files").onclick = disconnectFiles;
-    byId("refresh").onclick = refreshFiles;
-    byId("upload").onclick = () => byId("pick").click();
-    byId("pick").onchange = e => {
-      const file = e.target.files[0];
-      e.target.value = "";
-      if (!file || !storage || pending) return;
-      if (file.size > attachmentCloud.maxBytes) {
-        byId("transfer").textContent = "파일당 1 GB까지 업로드할 수 있습니다.";
-        return;
-      }
-      transfer("업로드 중…", async (signal, status) => {
-        const record = { id: randomId("f"), name: file.name, noteId: "", createdAt: Date.now() };
-        await storage.upload(record, file, signal, bytes => {
-          if (!signal.aborted) status.textContent = "업로드 중 " + Math.floor(bytes / file.size * 100) + "%";
-        });
-        signal.throwIfAborted();
-        await loadFiles(signal, status);
-      });
-    };
-    setInterval(() => {
-      if (page === "files" && !document.hidden && navigator.onLine) refreshFiles();
-    }, 60000);
     setInterval(pollQuickList, 60000);
   }
 
@@ -2384,8 +2125,6 @@ const attachmentCloud = (() => {
   function autoResizeTextarea(el) {
     if (!el) return;
     if (el.parentElement?.classList.contains("has-custom-body-height")) return;
-    // 자유 보드: 카드 크기에 맞춰 채우므로 손대지 않는다
-    if (el.closest(".view-board")) return;
     if (el.closest(".widget-single-wrap, .widget-pinned-list")) {
       // 위젯(고정 메모 · 메모 한 장 · PiP): 글 길이에 맞추되, CSS min/max-height 가
       // 최소 2줄 ~ 최대(6줄 또는 화면 35%)로 묶고 넘치면 칸 안에서 스크롤한다.
@@ -2525,7 +2264,7 @@ const attachmentCloud = (() => {
     return divider;
   }
 
-  function createNoteCard(note, { cardView = "full", isBoard = false, isWidget = false, isPip = false, showSyncDot = false, ownerDoc = document } = {}) {
+  function createNoteCard(note, { cardView = "full", isWidget = false, isPip = false, showSyncDot = false, ownerDoc = document } = {}) {
     const card = ownerDoc.createElement("article");
     card.className = "note-card";
     card.dataset.id = note.id;
@@ -2887,18 +2626,10 @@ const attachmentCloud = (() => {
 
     card.append(header, content, footer);
 
-    // Resize handle & drag support in Freeboard mode
-    if (isBoard) {
-      const resizeHandle = ownerDoc.createElement("div");
-      resizeHandle.className = "note-resize-handle";
-      resizeHandle.title = "크기 조절";
-      card.appendChild(resizeHandle);
-      attachBoardDragAndResize(card, header, resizeHandle, note.id);
-    }
 
-    // 붙인 뒤 본문 높이 맞추기: 그리드(끝없이 늘어남)와 위젯·PiP(상한 있음). 자유 보드는 제외.
+    // 붙인 뒤 본문 높이 맞추기: 그리드(끝없이 늘어남)와 위젯·PiP(상한 있음).
     // PiP 카드는 그 창의 requestAnimationFrame 을 쓴다(본 창이 가려져 멈춰 있어도 동작).
-    if (cardView !== "tasks" && !isBoard && !hasChecklist) {
+    if (cardView !== "tasks" && !hasChecklist) {
       (ownerDoc.defaultView || window).requestAnimationFrame(() => autoResizeTextarea(bodyInput));
     }
 
@@ -3285,120 +3016,6 @@ const attachmentCloud = (() => {
     });
   }
 
-  // ===== Freeboard Drag & Resize (Pointer Events) =====
-  function attachBoardDragAndResize(card, header, resizeHandle, noteId) {
-    const bringToFront = () => {
-      const note = state.notes[noteId];
-      if (!note) return;
-      const nextZ = getMaxZ() + 1;
-      if ((note.z || 1) < nextZ) {
-        note.z = nextZ;
-        card.style.zIndex = String(nextZ);
-      }
-    };
-
-    card.addEventListener("pointerdown", () => {
-      bringToFront();
-    });
-
-    // 좁은 화면(한 줄 쌓기)으로 바뀐 뒤에는 드래그·크기 조절로 데스크톱 좌표를 바꾸지 않는다
-    const isFreeLayout = () => Boolean(card.closest(".view-board")) && !isNarrowScreen();
-
-    header.addEventListener("pointerdown", (e) => {
-      if (e.target.closest("button") || e.target.closest(".color-popover")) return;
-      if (!isFreeLayout()) return;
-      e.preventDefault();
-      bringToFront();
-
-      const note = state.notes[noteId];
-      if (!note) return;
-
-      const startX = e.clientX;
-      const startY = e.clientY;
-      const origX = note.x || 28;
-      const origY = note.y || 28;
-      let moved = false;
-
-      card.classList.add("is-dragging");
-      header.setPointerCapture(e.pointerId);
-
-      const onMove = (ev) => {
-        const dx = ev.clientX - startX;
-        const dy = ev.clientY - startY;
-        if (Math.abs(dx) > 2 || Math.abs(dy) > 2) moved = true;
-        const nx = Math.max(12, Math.round(origX + dx));
-        const ny = Math.max(12, Math.round(origY + dy));
-        card.style.left = `${nx}px`;
-        card.style.top = `${ny}px`;
-        note.x = nx;
-        note.y = ny;
-      };
-
-      const onUp = () => {
-        card.classList.remove("is-dragging");
-        header.removeEventListener("pointermove", onMove);
-        header.removeEventListener("pointerup", onUp);
-        header.removeEventListener("pointercancel", onUp);
-        if (moved) {
-          updateNote(noteId, { x: note.x, y: note.y, z: note.z }, { rerender: false, debounceMs: 500 });
-          expandBoardBounds(note);
-        }
-      };
-
-      header.addEventListener("pointermove", onMove);
-      header.addEventListener("pointerup", onUp);
-      header.addEventListener("pointercancel", onUp);
-    });
-
-    resizeHandle.addEventListener("pointerdown", (e) => {
-      if (!isFreeLayout()) return;
-      e.preventDefault();
-      e.stopPropagation();
-      bringToFront();
-
-      const note = state.notes[noteId];
-      if (!note) return;
-
-      const startX = e.clientX;
-      const startY = e.clientY;
-      const origW = note.w || card.offsetWidth || 276;
-      const origH = note.h || card.offsetHeight || 244;
-
-      resizeHandle.setPointerCapture(e.pointerId);
-
-      const onMove = (ev) => {
-        const nw = Math.max(220, Math.round(origW + (ev.clientX - startX)));
-        const nh = Math.max(190, Math.round(origH + (ev.clientY - startY)));
-        card.style.width = `${nw}px`;
-        card.style.height = `${nh}px`;
-        note.w = nw;
-        note.h = nh;
-      };
-
-      const onUp = () => {
-        resizeHandle.removeEventListener("pointermove", onMove);
-        resizeHandle.removeEventListener("pointerup", onUp);
-        resizeHandle.removeEventListener("pointercancel", onUp);
-        updateNote(noteId, { w: note.w, h: note.h }, { rerender: false, debounceMs: 500 });
-        expandBoardBounds(note);
-      };
-
-      resizeHandle.addEventListener("pointermove", onMove);
-      resizeHandle.addEventListener("pointerup", onUp);
-      resizeHandle.addEventListener("pointercancel", onUp);
-    });
-  }
-
-  function expandBoardBounds(note) {
-    const container = document.getElementById("notes-container");
-    if (!container) return;
-    const neededH = (note.y || 28) + (note.h || 244) + 120;
-    const neededW = (note.x || 28) + (note.w || 276) + 80;
-    const curH = parseInt(container.style.minHeight || "0", 10);
-    const curW = parseInt(container.style.minWidth || "0", 10);
-    if (neededH > curH) container.style.minHeight = `${neededH}px`;
-    if (neededW > curW) container.style.minWidth = `${neededW}px`;
-  }
 
   // ===== Standalone Widget Mode (?widget=<id> or ?widget=pinned) =====
   // 고정(📌)한 메모가 있으면 그것만, 없으면 최근 수정한 메모 3개(안내 문구와 함께)를 보여 준다.
@@ -4172,6 +3789,7 @@ const attachmentCloud = (() => {
     document.getElementById("theme-select").addEventListener("change", changeTheme);
     document.getElementById("sync-status-btn").addEventListener("click", () => openModal("sync-modal"));
     document.getElementById("widget-guide-btn").addEventListener("click", () => openModal("widget-modal"));
+    document.getElementById("widget-guide-open").addEventListener("click", () => openModal("widget-modal"));
     document.getElementById("back-to-widget-btn").addEventListener("click", goToWidget);
 
     // Search
@@ -4284,7 +3902,6 @@ const attachmentCloud = (() => {
     });
 
     document.getElementById("disconnect-sync-btn").addEventListener("click", () => {
-      disconnectFiles();
       settings.syncKey = "";
       saveSettings("syncKey");
       dirtyNoteIds.clear();

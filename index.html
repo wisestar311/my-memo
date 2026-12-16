@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#ffe566">
+  <meta name="theme-color" content="#ecf1ed">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="포스트잇 메모">
@@ -88,6 +88,7 @@
               <option value="150">150%</option>
             </select>
           </label>
+          <button id="widget-guide-open" class="btn btn-soft" type="button">⧉ 위젯·앱 설치 안내</button>
         </div>
       </details>
     </div>
@@ -130,24 +131,6 @@
           </div>
           <p id="drive-status" role="status">연결 후 선택한 파일을 이 폴더에 원본으로 저장합니다.</p>
         </section>
-        <details id="connection" open>
-          <summary>별도 API 저장소 연결</summary>
-          <p>먼저 상단에서 메모 동기화를 설정하세요. 각 기기에서 같은 저장소 주소와 연결 코드를 사용하세요.</p>
-          <form id="connect-files">
-            <input id="endpoint" type="url" required placeholder="HTTPS 저장소 API 주소" aria-label="저장소 API 주소">
-            <input id="access" type="password" required autocomplete="off" placeholder="저장소 연결 코드" aria-label="저장소 연결 코드">
-            <button class="btn btn-soft">연결</button>
-          </form>
-        </details>
-        <div class="file-actions">
-          <button id="upload" class="btn btn-primary" disabled>API 저장소에 업로드</button>
-          <input type="file" id="pick" hidden>
-          <button id="refresh" class="btn btn-soft" disabled>새로고침</button>
-          <button id="disconnect-files" class="btn btn-soft" disabled>연결 해제</button>
-          <span>파일당 최대 1 GB</span>
-        </div>
-        <p id="transfer" role="status">저장소를 연결하면 파일 목록이 표시됩니다.</p>
-        <div id="catalog"></div>
       </details>
     </section>
     <section class="filterbar" aria-label="필터 및 빠른 도구">
