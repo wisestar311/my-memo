@@ -1,7 +1,7 @@
 "use strict";
 
 // 앱 버전. 새 버전을 배포할 때 sw.js 의 VERSION(→ CACHE_NAME)과 같은 값으로 함께 올린다.
-const APP_VERSION = "v18";
+const APP_VERSION = "v19";
 
 const attachmentCloud = (() => {
   const chunkBytes = 3_000_000;
@@ -1621,7 +1621,7 @@ const attachmentCloud = (() => {
   }
 
   // ===== Filtering & Sorting =====
-  function getFilteredNotes() {
+  function getFilteredNotes({ searchItems = true } = {}) {
     const q = ui.search.trim().toLowerCase();
     return getActiveNotes()
       .filter((n) => {
@@ -1630,7 +1630,7 @@ const attachmentCloud = (() => {
         if (!q) return true;
         const inTitle = (n.title || "").toLowerCase().includes(q);
         const inBody = (n.body || "").toLowerCase().includes(q);
-        const inItems = (n.items || []).some((it) => (it.text || "").toLowerCase().includes(q));
+        const inItems = searchItems && (n.items || []).some((it) => (it.text || "").toLowerCase().includes(q));
         return inTitle || inBody || inItems;
       })
       .sort((a, b) => {
@@ -1707,7 +1707,8 @@ const attachmentCloud = (() => {
   const selection = { tasks: null, notes: null };
 
   function pageNotes() {
-    const all = getFilteredNotes();
+    const all = getFilteredNotes({ searchItems: page !== "notes" });
+    if (page === "notes") return all.filter(n => !n.items?.length || String(n.body ?? "").trim());
     return page === "tasks" ? all.filter(n => n.items?.length || n.id === selection.tasks) : all;
   }
 
@@ -2288,7 +2289,7 @@ const attachmentCloud = (() => {
     reconcileCards(
       container,
       notes,
-      note => createNoteCard(note, { ownerDoc: document, checklistOnly: page === "tasks" }),
+      note => createNoteCard(note, { ownerDoc: document, cardView: page }),
       keepCard
     );
 
@@ -2489,7 +2490,7 @@ const attachmentCloud = (() => {
     return divider;
   }
 
-  function createNoteCard(note, { checklistOnly = false, isBoard = false, isWidget = false, isPip = false, showSyncDot = false, ownerDoc = document } = {}) {
+  function createNoteCard(note, { cardView = "full", isBoard = false, isWidget = false, isPip = false, showSyncDot = false, ownerDoc = document } = {}) {
     const card = ownerDoc.createElement("article");
     card.className = "note-card";
     card.dataset.id = note.id;
@@ -2561,18 +2562,20 @@ const attachmentCloud = (() => {
 
     colorWrap.append(colorBtn, popover);
 
-    // Checklist add button
-    const checkBtn = ownerDoc.createElement("button");
-    checkBtn.type = "button";
-    checkBtn.className = "note-tool-btn note-check-btn";
-    checkBtn.title = "체크리스트 항목 추가";
-    checkBtn.textContent = "☑";
-    checkBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      addChecklistItem(note.id, ownerDoc);
-    });
-
-    headerLeft.append(pinBtn, colorWrap, checkBtn);
+    headerLeft.append(pinBtn, colorWrap);
+    if (cardView !== "notes") {
+      // Checklist add button
+      const checkBtn = ownerDoc.createElement("button");
+      checkBtn.type = "button";
+      checkBtn.className = "note-tool-btn note-check-btn";
+      checkBtn.title = "체크리스트 항목 추가";
+      checkBtn.textContent = "☑";
+      checkBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        addChecklistItem(note.id, ownerDoc);
+      });
+      headerLeft.append(checkBtn);
+    }
 
     const headerRight = ownerDoc.createElement("div");
     headerRight.className = "note-header-right";
@@ -2668,8 +2671,8 @@ const attachmentCloud = (() => {
 
     const bodyInput = ownerDoc.createElement("textarea");
     content.append(titleInput);
-    const hasChecklist = Array.isArray(note.items) && note.items.length > 0;
-    if (!checklistOnly) {
+    const hasChecklist = cardView !== "notes" && Array.isArray(note.items) && note.items.length > 0;
+    if (cardView !== "tasks") {
       bodyInput.className = "note-body";
       bodyInput.placeholder = "여기에 메모를 적어보세요...";
       bodyInput.value = note.body || "";
@@ -2682,7 +2685,7 @@ const attachmentCloud = (() => {
       if (hasChecklist) content.append(createBodyDivider(note.id, bodyInput));
     }
     const history = checklistHistory(note);
-    if (hasChecklist || history.past.length || history.future.length) {
+    if (cardView !== "notes" && (hasChecklist || history.past.length || history.future.length)) {
       content.append(createChecklistTools(note, ownerDoc, history));
     }
     if (hasChecklist) {
@@ -2839,7 +2842,7 @@ const attachmentCloud = (() => {
 
     const badgeEl = ownerDoc.createElement("span");
     badgeEl.className = "note-badge";
-    if (note.items && note.items.length > 0) {
+    if (hasChecklist) {
       const doneCount = note.items.filter((i) => i.done).length;
       badgeEl.textContent = `${doneCount}/${note.items.length}`;
     } else if (note.pinned) {
@@ -2860,7 +2863,7 @@ const attachmentCloud = (() => {
 
     // 붙인 뒤 본문 높이 맞추기: 그리드(끝없이 늘어남)와 위젯·PiP(상한 있음). 자유 보드는 제외.
     // PiP 카드는 그 창의 requestAnimationFrame 을 쓴다(본 창이 가려져 멈춰 있어도 동작).
-    if (!checklistOnly && !isBoard && !hasChecklist) {
+    if (cardView !== "tasks" && !isBoard && !hasChecklist) {
       (ownerDoc.defaultView || window).requestAnimationFrame(() => autoResizeTextarea(bodyInput));
     }
 
