@@ -3,24 +3,24 @@
   --font-sans: "Pretendard", -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", "Segoe UI", Roboto, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
-  --bg: #f5f2ea;
-  --bg-dot: rgba(120, 108, 86, 0.16);
-  --surface: rgba(255, 255, 255, 0.82);
-  --surface-solid: #ffffff;
-  --surface-soft: #eeeae0;
-  --border: rgba(45, 38, 28, 0.11);
-  --text: #221f1a;
-  --text-muted: #6c655a;
-  --accent: #e5a000;
-  --accent-strong: #c88700;
-  --accent-ink: #1e1808;
+  --bg: #dbe2dd;
+  --bg-dot: rgba(36, 70, 74, 0.10);
+  --surface: rgba(236, 241, 237, 0.9);
+  --surface-solid: #f4f7f4;
+  --surface-soft: #e4eae6;
+  --border: rgba(30, 52, 56, 0.14);
+  --text: #1e2b2f;
+  --text-muted: #55666a;
+  --accent: #24575c;
+  --accent-strong: #1b464a;
+  --accent-ink: #ffffff;
   --danger: #d9383a;
   --ok: #1d9a55;
   --warn: #d98200;
 
   --shadow-sm: 0 2px 8px rgba(32, 26, 16, 0.07);
-  --shadow-note: 0 8px 22px rgba(32, 26, 16, 0.11), 0 2px 5px rgba(32, 26, 16, 0.06);
-  --shadow-note-hover: 0 14px 30px rgba(32, 26, 16, 0.16), 0 4px 10px rgba(32, 26, 16, 0.08);
+  --shadow-note: 0 1px 1px rgba(20, 40, 44, 0.08), 0 12px 20px -10px rgba(20, 40, 44, 0.34);
+  --shadow-note-hover: 0 1px 1px rgba(20, 40, 44, 0.08), 0 18px 26px -12px rgba(20, 40, 44, 0.4);
   --shadow-modal: 0 24px 64px rgba(18, 15, 10, 0.28);
 
   --radius-sm: 8px;
@@ -57,20 +57,24 @@
   --peach-head: #f9ce98;
   --peach-fold: #e6b273;
   --peach-ink: #3e2208;
+  --rule: rgba(30, 52, 56, 0.16);
+  --tape: rgba(244, 247, 244, 0.62);
+  --tape-edge: rgba(30, 52, 56, 0.10);
+  --shell-w: 960px;
 }
 
 :root[data-theme="sepia"] {
-  --bg: #ead9ba;
+  --bg: #e2d2b2;
   --bg-dot: rgba(105, 66, 30, 0.19);
-  --surface: rgba(255, 245, 222, 0.94);
-  --surface-solid: #fff5de;
-  --surface-soft: #efdfbf;
-  --border: rgba(92, 55, 25, 0.22);
-  --text: #402918;
-  --text-muted: #705438;
-  --accent: #e6a45e;
-  --accent-strong: #d99048;
-  --accent-ink: #321b0c;
+  --surface: rgba(240, 228, 203, 0.92);
+  --surface-solid: #f6ecd7;
+  --surface-soft: #ebdcbf;
+  --border: rgba(92, 55, 25, 0.2);
+  --text: #3e2a19;
+  --text-muted: #6f5338;
+  --accent: #7a4a20;
+  --accent-strong: #653b16;
+  --accent-ink: #fff8ec;
 
   --yellow-bg: #f9e3a8;
   --yellow-head: #efd08a;
@@ -90,21 +94,24 @@
   --peach-bg: #f9dab1;
   --peach-head: #efbf88;
   --peach-fold: #d39860;
+  --rule: rgba(92, 55, 25, 0.2);
+  --tape: rgba(255, 248, 232, 0.6);
+  --tape-edge: rgba(92, 55, 25, 0.14);
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg: #17181c;
-  --bg-dot: rgba(255, 255, 255, 0.08);
-  --surface: rgba(30, 32, 38, 0.86);
-  --surface-solid: #22242b;
-  --surface-soft: #2c2f38;
-  --border: rgba(255, 255, 255, 0.1);
-  --text: #f2f1ed;
-  --text-muted: #a2a5b0;
-  --accent: #f3bd3c;
-  --accent-strong: #ffcf5c;
-  --accent-ink: #1c1606;
+  --bg: #121719;
+  --bg-dot: rgba(220, 235, 232, 0.06);
+  --surface: rgba(26, 33, 36, 0.9);
+  --surface-solid: #1d2427;
+  --surface-soft: #253034;
+  --border: rgba(220, 235, 232, 0.12);
+  --text: #e3eae8;
+  --text-muted: #93a3a3;
+  --accent: #7fc2bc;
+  --accent-strong: #9dd4cf;
+  --accent-ink: #0e2224;
   --danger: #ff6b6d;
   --ok: #3bd17e;
   --warn: #f4b23e;
@@ -144,6 +151,9 @@
   --peach-head: #634124;
   --peach-fold: #7d532e;
   --peach-ink: #ffead0;
+  --rule: rgba(255, 255, 255, 0.10);
+  --tape: rgba(220, 235, 232, 0.16);
+  --tape-edge: rgba(220, 235, 232, 0.10);
 }
 
 *, *::before, *::after {
@@ -2049,3 +2059,267 @@ button {
 .trash-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-block: 6px; }
 .trash-row span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .trash-row button { flex-shrink: 0; }
+
+
+/* =====================================================================
+   v23 화면 디자인: 필기대 위의 종이 메모
+   - 조작 영역(상단 바·탭·필터)은 한 열(--shell-w)에 맞추고 조용하게 둔다.
+   - 강조는 메모 한 곳에만: 마스킹테이프 한 줄과 본문의 공책 줄.
+   ===================================================================== */
+:root { --gutter: max(14px, calc((100% - var(--shell-w)) / 2)); }
+
+body { background: var(--bg); }
+
+/* 세 줄의 조작 영역을 같은 열에 맞춘다 */
+.topbar {
+  padding-inline: var(--gutter);
+  background: var(--surface);
+  border-bottom: 0;
+  gap: 14px;
+}
+.workspace-bar,
+.filterbar {
+  width: auto;
+  margin: 0;
+  padding-inline: var(--gutter);
+}
+.workspace-bar {
+  gap: 2px 4px;
+  padding-block: 0;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.filterbar { padding-block: 12px 4px; border-bottom: 0; }
+#files, #workspace { width: min(100%, calc(var(--shell-w) + 28px)); }
+
+.brand { gap: 10px; }
+.brand-name { font-size: 1.0625rem; font-weight: 750; letter-spacing: -0.03em; }
+.sync-pill { background: transparent; }
+
+.search-box { background: var(--surface-soft); border-radius: 10px; height: 38px; }
+.topbar-center { max-width: 420px; }
+
+#theme-select {
+  min-height: 38px;
+  padding: 0 28px 0 10px;
+  font-size: 0.875rem;
+  background: transparent;
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position: right 13px center, right 8px center;
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
+}
+
+/* 버튼: 주 동작은 잉크색, 나머지는 선만 */
+.btn { border-radius: 9px; min-height: 38px; font-size: 0.875rem; }
+.btn-primary { background: var(--accent); color: var(--accent-ink); }
+.btn-primary:hover { background: var(--accent-strong); }
+.btn-soft { background: transparent; border-color: var(--border); }
+.btn-soft:hover { background: var(--surface-solid); border-color: var(--accent); }
+
+/* 탭: 글자와 밑줄만. 현재 탭은 잉크색 밑줄 */
+#sections { gap: 0; }
+#sections button {
+  min-height: 46px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--text-muted);
+  font-size: 0.9375rem;
+  font-weight: 600;
+  box-shadow: inset 0 -2px 0 transparent;
+}
+#sections button:hover { color: var(--text); }
+#sections button[aria-pressed=true] {
+  background: none;
+  color: var(--text);
+  font-weight: 700;
+  box-shadow: inset 0 -3px 0 var(--accent);
+}
+#sections button:first-child { padding-left: 2px; }
+#open-trash,
+.display-settings summary {
+  min-height: 34px;
+  padding: 0 10px;
+  border: 0;
+  background: none;
+  color: var(--text-muted);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+#open-trash { margin-left: auto; }
+#open-trash:hover, .display-settings summary:hover { color: var(--text); }
+.display-settings { margin-left: 0; }
+.display-settings summary { display: flex; align-items: center; list-style: none; }
+.display-settings summary::-webkit-details-marker { display: none; }
+.display-options { border-radius: 12px; padding: 14px; gap: 10px; box-shadow: var(--shadow-modal); }
+
+/* 색상 필터 */
+.filter-chip { background: transparent; }
+.filter-chip.active, .filter-chip[aria-pressed="true"] {
+  background: var(--text);
+  border-color: var(--text);
+  color: var(--bg);
+}
+.color-dot-filter { width: 22px; height: 22px; border: 1px solid rgba(0, 0, 0, 0.16); }
+.color-dot-filter:hover { transform: none; }
+.color-dot-filter.active { transform: none; box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--text); }
+
+/* 체크리스트 선택: 페이지 제목처럼 */
+#task-switch {
+  appearance: none;
+  -webkit-appearance: none;
+  min-height: 48px;
+  margin-bottom: 22px;
+  padding: 6px 30px 6px 2px;
+  border: 0;
+  border-bottom: 1px solid var(--rule);
+  border-radius: 0;
+  background: linear-gradient(45deg, transparent 50%, currentColor 50%) right 12px center / 6px 6px no-repeat,
+              linear-gradient(135deg, currentColor 50%, transparent 50%) right 6px center / 6px 6px no-repeat,
+              transparent;
+  color: var(--text);
+  font-size: 1.375rem;
+  font-weight: 750;
+  letter-spacing: -0.03em;
+}
+
+/* 메모 목록: 색인 카드처럼 줄로 */
+#titles { gap: 0; border-top: 1px solid var(--rule); }
+#titles button {
+  min-height: 52px;
+  padding: 12px 12px 12px 16px;
+  border: 0;
+  border-bottom: 1px solid var(--rule);
+  border-radius: 0;
+  background: transparent;
+  font-size: 0.9375rem;
+  line-height: 1.45;
+}
+#titles button:hover { background: var(--surface-soft); }
+#titles button[aria-pressed=true] {
+  background: var(--surface-solid);
+  color: var(--text);
+  font-weight: 700;
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+/* ===== 메모: 종이와 테이프 ===== */
+#workspace { padding: 26px 14px 96px; }
+/* 체크리스트 화면도 탭과 같은 왼쪽 선에서 시작한다. 읽기 좋은 폭은 760px */
+#workspace:not(.reading) { max-width: none; }
+#workspace:not(.reading) > :is(#task-switch, #notes-container, #empty-state) { max-width: 760px; }
+#titles:not(:has(button)) { display: none; }
+#workspace .note-card {
+  border-radius: 2px;
+  box-shadow: var(--shadow-note);
+  margin-top: 10px;
+}
+#workspace .note-card::before {
+  content: "";
+  position: absolute;
+  top: -11px;
+  left: 50%;
+  width: 92px;
+  height: 22px;
+  translate: -50% 0;
+  rotate: -2.5deg;
+  background: var(--tape);
+  border-inline: 1px dashed var(--tape-edge);
+  box-shadow: 0 1px 2px rgba(20, 40, 44, 0.12);
+  -webkit-backdrop-filter: blur(1px);
+  backdrop-filter: blur(1px);
+  pointer-events: none;
+  z-index: 2;
+}
+.workspace.view-grid .note-card:hover { transform: none; }
+#workspace .note-header {
+  background: transparent;
+  padding: 10px 10px 0;
+}
+#workspace .note-tool-btn { opacity: 0.55; width: 32px; height: 32px; }
+#workspace .note-tool-btn:hover, #workspace .note-tool-btn.active { opacity: 1; }
+#workspace .note-content { padding: 6px 22px 10px; gap: 10px; }
+#workspace .note-title { font-size: 1.1875rem; font-weight: 750; letter-spacing: -0.025em; line-height: 1.35; }
+/* 본문은 공책 줄 위에 쓴다. 줄 간격 = 글줄 높이 */
+#workspace .note-body {
+  --line: 1.7rem;
+  font-size: 0.9688rem;
+  line-height: var(--line);
+  background-image: linear-gradient(to bottom, transparent calc(var(--line) - 1px), color-mix(in srgb, var(--note-ink) 16%, transparent) calc(var(--line) - 1px));
+  background-size: 100% var(--line);
+  background-attachment: local;
+  min-height: calc(var(--line) * 4);
+}
+#workspace .note-footer { padding: 6px 30px 12px 22px; }
+
+/* 체크리스트: 묶음 구분은 공책 줄로, 하위 항목은 왼쪽 안내선만 */
+#workspace .note-checklist { gap: 0; }
+#workspace .check-row { min-height: 40px; gap: 9px; }
+#workspace .check-row input[type="checkbox"] { width: 18px; height: 18px; }
+#workspace .check-text { font-size: 0.9688rem; }
+#workspace .check-row + .check-row:not(.sub) {
+  border-top: 1px solid color-mix(in srgb, var(--note-ink) 18%, transparent);
+  padding-top: 0;
+  margin-top: 0;
+}
+#workspace .check-row.sub {
+  margin-left: 26px;
+  padding: 0 0 0 12px;
+  background: none;
+  border-left: 1px solid color-mix(in srgb, var(--note-ink) 35%, transparent);
+  border-radius: 0;
+}
+#workspace .check-row.sub + .check-row.sub { border-top: 0; }
+#workspace .check-row:not(.sub) .check-text { font-weight: 600; }
+#workspace .check-row.sub .check-text { font-weight: 450; }
+#workspace .check-tools button {
+  background: transparent;
+  min-height: 30px;
+  padding: 4px 8px;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--note-ink) 22%, transparent);
+}
+#workspace .check-tools button:enabled:hover,
+#workspace .check-tools button[aria-expanded="true"] { box-shadow: inset 0 0 0 1px var(--note-ink); }
+#workspace .add-check-btn { margin-top: 4px; font-size: 0.875rem; min-height: 36px; }
+
+/* 빈 화면의 포스트잇도 같은 종이 */
+.empty-postit { border-radius: 2px; }
+.empty-postit-top { background: transparent; }
+
+/* 동기화 파일 탭 */
+#quick-send { border-radius: 14px; box-shadow: none; }
+#quick-send::before { display: none; }
+#files { padding: 22px 14px; }
+#files details { background: var(--surface-solid); border: 1px solid var(--border); }
+
+.mobile-fab { box-shadow: 0 1px 1px rgba(20, 40, 44, 0.1), 0 14px 22px -10px rgba(20, 40, 44, 0.5); }
+
+/* 키보드 초점 */
+:is(.btn, #sections button, #titles button, #open-trash, .display-settings summary, .filter-chip, .color-dot-filter, #theme-select, #task-switch, .sync-pill):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (max-width: 640px) {
+  .topbar { gap: 8px; }
+  .brand-name { font-size: 1rem; }
+  #sections button { padding: 0 11px; font-size: 0.875rem; min-height: 44px; }
+  #open-trash, .display-settings summary { padding: 0 6px; font-size: 0.8125rem; }
+  .filterbar { padding-block: 10px 2px; }
+  #workspace { padding: 20px 12px 96px; }
+  #task-switch { font-size: 1.25rem; margin-bottom: 18px; }
+  #workspace .note-content { padding: 4px 16px 8px; }
+}
+@media (max-width: 420px) {
+  .brand-name { display: none; }
+  #sections button { padding: 0 8px; font-size: 0.8125rem; }
+  #sections button:first-child { padding-left: 0; }
+  #open-trash, .display-settings summary { padding: 0 4px; font-size: 0.75rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
+}
