@@ -533,18 +533,7 @@ button {
   align-items: start;
 }
 
-.workspace.view-board {
-  background-image: radial-gradient(var(--bg-dot) 1.3px, transparent 1.3px);
-  background-size: 22px 22px;
-  overflow: auto;
-  padding: 0;
-}
 
-.workspace.view-board .notes-container {
-  position: relative;
-  min-width: 100%;
-  min-height: calc(100dvh - 118px);
-}
 
 /* ===== Post-it Sticky Note ===== */
 .note-card {
@@ -590,18 +579,7 @@ button {
   transform: translateY(-2px);
 }
 
-.workspace.view-board .note-card {
-  position: absolute;
-  min-width: 220px;
-  min-height: 190px;
-  transition: box-shadow 0.15s ease;
-}
 
-.workspace.view-board .note-card.is-dragging {
-  box-shadow: 0 20px 44px rgba(0, 0, 0, 0.28);
-  opacity: 0.96;
-  cursor: grabbing;
-}
 
 .note-header {
   display: flex;
@@ -614,14 +592,7 @@ button {
   user-select: none;
 }
 
-.workspace.view-board .note-header {
-  cursor: grab;
-  touch-action: none;
-}
 
-.workspace.view-board .note-card.is-dragging .note-header {
-  cursor: grabbing;
-}
 
 .note-header-left,
 .note-header-right {
@@ -777,9 +748,6 @@ button {
   outline-offset: -2px;
 }
 
-.view-board .note-card {
-  container-type: size;
-}
 
 .note-content.has-custom-body-height > .note-body {
   flex: 0 0 auto;
@@ -789,10 +757,6 @@ button {
   overflow-y: auto;
 }
 
-/* 카드가 고정 높이면 머리글과 체크리스트 첫 줄을 위한 공간을 남긴다. */
-.view-board .has-custom-body-height > .note-body {
-  max-height: max(32px, calc(100cqh - 100px - 5em));
-}
 
 .widget-single-wrap .has-custom-body-height > .note-body {
   max-height: max(32px, calc(100vh - 80px - 5em));
@@ -1074,21 +1038,6 @@ button {
   user-select: none;
 }
 
-.note-resize-handle {
-  display: none;
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  width: 24px;
-  height: 24px;
-  cursor: nwse-resize;
-  touch-action: none;
-  z-index: 4;
-}
-
-.workspace.view-board .note-resize-handle {
-  display: block;
-}
 
 /* ===== Empty State ===== */
 .empty-state {
@@ -1967,7 +1916,8 @@ button {
 }
 
 /* 한 화면에서 목록과 편집기 전환 */
-#back-to-widget-btn, #widget-guide-btn,
+/* 위젯 안내는 상단 대신 화면 설정 안에서 연다(좁은 화면의 상단 줄을 늘리지 않기 위해). */
+#widget-guide-btn,
 .files-open :is(.filterbar, .topbar-center, #mobile-fab, #new-note-btn) { display: none !important; }
 .workspace-bar, #files, #workspace {
   width: min(100%, 960px);

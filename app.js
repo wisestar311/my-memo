@@ -1,7 +1,7 @@
 "use strict";
 
 // 앱 버전. 새 버전을 배포할 때 sw.js 의 VERSION(→ CACHE_NAME)과 같은 값으로 함께 올린다.
-const APP_VERSION = "v21";
+const APP_VERSION = "v22";
 
 const attachmentCloud = (() => {
   const chunkBytes = 3_000_000;
@@ -1010,37 +1010,6 @@ const attachmentCloud = (() => {
     showToast("포스트잇을 복제했습니다.");
   }
 
-  function arrangeBoardNotes() {
-    // 좁은 화면에서는 자유 보드를 한 줄로만 보여 주므로, 데스크톱 좌표를 바꾸지 않는다.
-    if (isNarrowScreen()) {
-      showToast("자동 정렬은 넓은 화면에서 사용할 수 있습니다.");
-      return;
-    }
-    const notes = getFilteredNotes();
-    const workspace = document.getElementById("workspace");
-    const availW = Math.max(320, (workspace ? workspace.clientWidth : 900) - 40);
-    const cardW = 280;
-    const gap = 22;
-    const cols = Math.max(1, Math.floor((availW + gap) / (cardW + gap)));
-    const now = Date.now();
-
-    notes.forEach((note, idx) => {
-      const col = idx % cols;
-      const row = Math.floor(idx / cols);
-      note.x = 24 + col * (cardW + gap);
-      note.y = 24 + row * 276;
-      note.w = cardW;
-      note.h = 250;
-      note.z = idx + 1;
-      note.updatedAt = now + idx;
-      markNoteDirty(note.id);
-    });
-
-    persistState();
-    renderAll();
-    if (syncCreds) pushFullSnapshot();
-    showToast("포스트잇을 가지런히 정렬했습니다.");
-  }
 
   function mergeNotesList(incomingList) {
     let changed = false;
@@ -2384,8 +2353,6 @@ const attachmentCloud = (() => {
   function autoResizeTextarea(el) {
     if (!el) return;
     if (el.parentElement?.classList.contains("has-custom-body-height")) return;
-    // 자유 보드: 카드 크기에 맞춰 채우므로 손대지 않는다
-    if (el.closest(".view-board")) return;
     if (el.closest(".widget-single-wrap, .widget-pinned-list")) {
       // 위젯(고정 메모 · 메모 한 장 · PiP): 글 길이에 맞추되, CSS min/max-height 가
       // 최소 2줄 ~ 최대(6줄 또는 화면 35%)로 묶고 넘치면 칸 안에서 스크롤한다.
@@ -2525,7 +2492,7 @@ const attachmentCloud = (() => {
     return divider;
   }
 
-  function createNoteCard(note, { cardView = "full", isBoard = false, isWidget = false, isPip = false, showSyncDot = false, ownerDoc = document } = {}) {
+  function createNoteCard(note, { cardView = "full", isWidget = false, isPip = false, showSyncDot = false, ownerDoc = document } = {}) {
     const card = ownerDoc.createElement("article");
     card.className = "note-card";
     card.dataset.id = note.id;
@@ -2887,18 +2854,10 @@ const attachmentCloud = (() => {
 
     card.append(header, content, footer);
 
-    // Resize handle & drag support in Freeboard mode
-    if (isBoard) {
-      const resizeHandle = ownerDoc.createElement("div");
-      resizeHandle.className = "note-resize-handle";
-      resizeHandle.title = "크기 조절";
-      card.appendChild(resizeHandle);
-      attachBoardDragAndResize(card, header, resizeHandle, note.id);
-    }
 
-    // 붙인 뒤 본문 높이 맞추기: 그리드(끝없이 늘어남)와 위젯·PiP(상한 있음). 자유 보드는 제외.
+    // 붙인 뒤 본문 높이 맞추기: 그리드(끝없이 늘어남)와 위젯·PiP(상한 있음).
     // PiP 카드는 그 창의 requestAnimationFrame 을 쓴다(본 창이 가려져 멈춰 있어도 동작).
-    if (cardView !== "tasks" && !isBoard && !hasChecklist) {
+    if (cardView !== "tasks" && !hasChecklist) {
       (ownerDoc.defaultView || window).requestAnimationFrame(() => autoResizeTextarea(bodyInput));
     }
 
@@ -3285,120 +3244,6 @@ const attachmentCloud = (() => {
     });
   }
 
-  // ===== Freeboard Drag & Resize (Pointer Events) =====
-  function attachBoardDragAndResize(card, header, resizeHandle, noteId) {
-    const bringToFront = () => {
-      const note = state.notes[noteId];
-      if (!note) return;
-      const nextZ = getMaxZ() + 1;
-      if ((note.z || 1) < nextZ) {
-        note.z = nextZ;
-        card.style.zIndex = String(nextZ);
-      }
-    };
-
-    card.addEventListener("pointerdown", () => {
-      bringToFront();
-    });
-
-    // 좁은 화면(한 줄 쌓기)으로 바뀐 뒤에는 드래그·크기 조절로 데스크톱 좌표를 바꾸지 않는다
-    const isFreeLayout = () => Boolean(card.closest(".view-board")) && !isNarrowScreen();
-
-    header.addEventListener("pointerdown", (e) => {
-      if (e.target.closest("button") || e.target.closest(".color-popover")) return;
-      if (!isFreeLayout()) return;
-      e.preventDefault();
-      bringToFront();
-
-      const note = state.notes[noteId];
-      if (!note) return;
-
-      const startX = e.clientX;
-      const startY = e.clientY;
-      const origX = note.x || 28;
-      const origY = note.y || 28;
-      let moved = false;
-
-      card.classList.add("is-dragging");
-      header.setPointerCapture(e.pointerId);
-
-      const onMove = (ev) => {
-        const dx = ev.clientX - startX;
-        const dy = ev.clientY - startY;
-        if (Math.abs(dx) > 2 || Math.abs(dy) > 2) moved = true;
-        const nx = Math.max(12, Math.round(origX + dx));
-        const ny = Math.max(12, Math.round(origY + dy));
-        card.style.left = `${nx}px`;
-        card.style.top = `${ny}px`;
-        note.x = nx;
-        note.y = ny;
-      };
-
-      const onUp = () => {
-        card.classList.remove("is-dragging");
-        header.removeEventListener("pointermove", onMove);
-        header.removeEventListener("pointerup", onUp);
-        header.removeEventListener("pointercancel", onUp);
-        if (moved) {
-          updateNote(noteId, { x: note.x, y: note.y, z: note.z }, { rerender: false, debounceMs: 500 });
-          expandBoardBounds(note);
-        }
-      };
-
-      header.addEventListener("pointermove", onMove);
-      header.addEventListener("pointerup", onUp);
-      header.addEventListener("pointercancel", onUp);
-    });
-
-    resizeHandle.addEventListener("pointerdown", (e) => {
-      if (!isFreeLayout()) return;
-      e.preventDefault();
-      e.stopPropagation();
-      bringToFront();
-
-      const note = state.notes[noteId];
-      if (!note) return;
-
-      const startX = e.clientX;
-      const startY = e.clientY;
-      const origW = note.w || card.offsetWidth || 276;
-      const origH = note.h || card.offsetHeight || 244;
-
-      resizeHandle.setPointerCapture(e.pointerId);
-
-      const onMove = (ev) => {
-        const nw = Math.max(220, Math.round(origW + (ev.clientX - startX)));
-        const nh = Math.max(190, Math.round(origH + (ev.clientY - startY)));
-        card.style.width = `${nw}px`;
-        card.style.height = `${nh}px`;
-        note.w = nw;
-        note.h = nh;
-      };
-
-      const onUp = () => {
-        resizeHandle.removeEventListener("pointermove", onMove);
-        resizeHandle.removeEventListener("pointerup", onUp);
-        resizeHandle.removeEventListener("pointercancel", onUp);
-        updateNote(noteId, { w: note.w, h: note.h }, { rerender: false, debounceMs: 500 });
-        expandBoardBounds(note);
-      };
-
-      resizeHandle.addEventListener("pointermove", onMove);
-      resizeHandle.addEventListener("pointerup", onUp);
-      resizeHandle.addEventListener("pointercancel", onUp);
-    });
-  }
-
-  function expandBoardBounds(note) {
-    const container = document.getElementById("notes-container");
-    if (!container) return;
-    const neededH = (note.y || 28) + (note.h || 244) + 120;
-    const neededW = (note.x || 28) + (note.w || 276) + 80;
-    const curH = parseInt(container.style.minHeight || "0", 10);
-    const curW = parseInt(container.style.minWidth || "0", 10);
-    if (neededH > curH) container.style.minHeight = `${neededH}px`;
-    if (neededW > curW) container.style.minWidth = `${neededW}px`;
-  }
 
   // ===== Standalone Widget Mode (?widget=<id> or ?widget=pinned) =====
   // 고정(📌)한 메모가 있으면 그것만, 없으면 최근 수정한 메모 3개(안내 문구와 함께)를 보여 준다.
@@ -4172,6 +4017,7 @@ const attachmentCloud = (() => {
     document.getElementById("theme-select").addEventListener("change", changeTheme);
     document.getElementById("sync-status-btn").addEventListener("click", () => openModal("sync-modal"));
     document.getElementById("widget-guide-btn").addEventListener("click", () => openModal("widget-modal"));
+    document.getElementById("widget-guide-open").addEventListener("click", () => openModal("widget-modal"));
     document.getElementById("back-to-widget-btn").addEventListener("click", goToWidget);
 
     // Search
