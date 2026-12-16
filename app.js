@@ -1,7 +1,7 @@
 "use strict";
 
 // 앱 버전. 새 버전을 배포할 때 sw.js 의 VERSION(→ CACHE_NAME)과 같은 값으로 함께 올린다.
-const APP_VERSION = "v19";
+const APP_VERSION = "v20";
 
 const attachmentCloud = (() => {
   const chunkBytes = 3_000_000;
