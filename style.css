@@ -226,7 +226,7 @@ button {
 }
 
 .brand-name {
-  font-size: 16px;
+  font-size: 1rem;
 }
 
 /* Sync status pill */
@@ -238,7 +238,7 @@ button {
   border-radius: 999px;
   border: 1px solid var(--border);
   background: var(--surface-solid);
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 600;
   color: var(--text-muted);
   transition: transform 0.12s ease, border-color 0.15s ease;
@@ -313,7 +313,7 @@ button {
   border: none;
   background: transparent;
   outline: none;
-  font-size: 14px;
+  font-size: 0.875rem;
   min-width: 0;
 }
 
@@ -321,7 +321,7 @@ button {
   border: none;
   background: transparent;
   color: var(--text-muted);
-  font-size: 16px;
+  font-size: 1rem;
   line-height: 1;
   padding: 2px 4px;
 }
@@ -335,7 +335,7 @@ button {
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
   padding: 8px 13px;
-  font-size: 13px;
+  font-size: 0.8125rem;
   font-weight: 600;
   line-height: 1.2;
   transition: background 0.14s ease, transform 0.1s ease, border-color 0.14s ease;
@@ -368,7 +368,7 @@ button {
 
 .btn-sm {
   padding: 6px 10px;
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 
 .btn-full {
@@ -379,7 +379,7 @@ button {
   border: none;
   background: transparent;
   padding: 4px 0;
-  font-size: 13px;
+  font-size: 0.8125rem;
   font-weight: 600;
   text-decoration: underline;
 }
@@ -397,7 +397,7 @@ button {
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--surface-soft);
-  font-size: 16px;
+  font-size: 1rem;
   transition: background 0.14s ease, border-color 0.14s ease;
 }
 
@@ -408,7 +408,7 @@ button {
   border: 1px solid var(--border);
   background: var(--surface-soft);
   color: var(--text);
-  font-size: 16px;
+  font-size: 1rem;
   cursor: pointer;
 }
 
@@ -432,7 +432,7 @@ button {
   background: transparent;
   padding: 5px 10px;
   border-radius: 6px;
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 600;
   color: var(--text-muted);
 }
@@ -473,7 +473,7 @@ button {
   color: var(--text-muted);
   border-radius: 999px;
   padding: 5px 12px;
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 600;
   transition: all 0.14s ease;
 }
@@ -511,7 +511,7 @@ button {
 }
 
 .note-count {
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--text-muted);
   font-weight: 600;
   padding-left: 4px;
@@ -641,7 +641,7 @@ button {
   background: transparent;
   color: var(--note-ink);
   opacity: 0.72;
-  font-size: 14px;
+  font-size: 0.875rem;
   transition: opacity 0.12s ease, background 0.12s ease;
 }
 
@@ -715,7 +715,7 @@ button {
   border: none;
   background: transparent;
   outline: none;
-  font-size: 15px;
+  font-size: 0.9375rem;
   font-weight: 700;
   line-height: 1.35;
   color: var(--note-ink);
@@ -735,7 +735,7 @@ button {
   background: transparent;
   outline: none;
   resize: none;
-  font-size: 14px;
+  font-size: 0.875rem;
   line-height: 1.58;
   color: var(--note-ink);
   padding: 0;
@@ -828,7 +828,7 @@ button {
   border: none;
   background: transparent;
   outline: none;
-  font-size: 13.5px;
+  font-size: 0.84375rem;
   line-height: 1.4;
   color: var(--note-ink);
   padding: 2px 0;
@@ -844,7 +844,7 @@ button {
   background: transparent;
   color: var(--note-ink);
   opacity: 0.4;
-  font-size: 15px;
+  font-size: 0.9375rem;
   padding: 0 4px;
   line-height: 1;
 }
@@ -859,7 +859,7 @@ button {
   align-items: center;
   flex-shrink: 0;
   gap: 4px;
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 
 .check-tools button {
@@ -897,7 +897,7 @@ button {
 .check-move-panel select {
   min-height: 36px;
   width: 100%;
-  font-size: 16px;
+  font-size: 1rem;
   background: var(--note-bg);
   color: var(--note-ink);
   border: 1px solid currentColor;
@@ -931,7 +931,7 @@ button {
   background: transparent;
   color: var(--note-ink);
   opacity: 0.3;
-  font-size: 13px;
+  font-size: 0.8125rem;
   line-height: 1;
   padding: 2px 1px;
   margin-right: -3px;
@@ -952,7 +952,7 @@ button {
   background: transparent;
   color: var(--note-ink);
   opacity: 0.32;
-  font-size: 13px;
+  font-size: 0.8125rem;
   padding: 0 2px;
   line-height: 1;
 }
@@ -969,7 +969,7 @@ button {
   background: transparent;
   color: var(--note-ink);
   opacity: 0.45;
-  font-size: 12px;
+  font-size: 0.75rem;
   line-height: 1;
   padding: 0;
   margin-right: -3px;
@@ -989,7 +989,7 @@ button {
   flex-shrink: 0;
   color: var(--note-ink);
   opacity: 0.55;
-  font-size: 11px;
+  font-size: 0.6875rem;
   font-variant-numeric: tabular-nums;
 }
 
@@ -1053,7 +1053,7 @@ button {
   background: transparent;
   color: var(--note-ink);
   opacity: 0.65;
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 600;
   padding: 3px 2px;
 }
@@ -1068,7 +1068,7 @@ button {
   align-items: center;
   justify-content: space-between;
   padding: 4px 24px 8px 14px;
-  font-size: 11px;
+  font-size: 0.6875rem;
   color: var(--note-ink);
   opacity: 0.58;
   user-select: none;
@@ -1123,14 +1123,14 @@ button {
   margin: auto;
   padding: 12px;
   font-weight: 700;
-  font-size: 14px;
+  font-size: 0.875rem;
   line-height: 1.5;
 }
 
 .empty-message {
   margin: 0;
   color: var(--text-muted);
-  font-size: 14px;
+  font-size: 0.875rem;
 }
 
 /* ===== Mobile FAB ===== */
@@ -1146,7 +1146,7 @@ button {
   border: none;
   background: var(--accent);
   color: var(--accent-ink);
-  font-size: 30px;
+  font-size: 1.875rem;
   font-weight: 500;
   box-shadow: 0 10px 24px rgba(0, 0, 0, 0.24);
   align-items: center;
@@ -1283,13 +1283,13 @@ button {
 }
 
 .widget-tool-btn {
-  font-size: 14px;
+  font-size: 0.875rem;
   line-height: 1;
 }
 
 .widget-empty-label {
   padding: 0 6px;
-  font-size: 14px;
+  font-size: 0.875rem;
   line-height: 28px;
   opacity: 0.8;
 }
@@ -1326,7 +1326,7 @@ button {
 :is(.widget-single-wrap, .widget-pinned-list) .note-tool-btn {
   width: 28px;
   height: 28px;
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 .widget-pinned-list .note-content {
   padding: 8px 12px 6px;
@@ -1422,7 +1422,7 @@ button {
   height: 30px;
   padding: 0 6px;
   color: var(--text);
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 .widget-tools .widget-font-popover .widget-font-step:disabled {
   opacity: 0.3;
@@ -1432,7 +1432,7 @@ button {
 .widget-font-value {
   min-width: 42px;
   text-align: center;
-  font-size: 12px;
+  font-size: 0.75rem;
   font-variant-numeric: tabular-nums;
 }
 /* 크기 팝오버의 한 줄(글자 크기 / 창 크기) */
@@ -1454,19 +1454,19 @@ button {
   grid-row: span 2;
   align-self: center;
   padding: 0 4px 0 6px;
-  font-size: 11px;
+  font-size: 0.6875rem;
   opacity: 0.7;
 }
 .widget-tools .widget-font-popover .widget-window-btn {
   min-width: 0;
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 .widget-window-hint {
   margin: 0;
   max-width: 190px;
   padding: 5px 8px 3px;
   border-top: 1px solid var(--border);
-  font-size: 11px;
+  font-size: 0.6875rem;
   line-height: 1.4;
   white-space: normal;
   opacity: 0.75;
@@ -1476,7 +1476,7 @@ button {
 .app-version,
 .modal-version {
   margin: 0;
-  font-size: 10px;
+  font-size: 0.625rem;
   line-height: 1.3;
   font-variant-numeric: tabular-nums;
   opacity: 0.45;
@@ -1488,7 +1488,7 @@ button {
 }
 .modal-version {
   padding-top: 12px;
-  font-size: 11px;
+  font-size: 0.6875rem;
   text-align: center;
 }
 
@@ -1592,13 +1592,13 @@ button {
 
 .modal-header h2 {
   margin: 0;
-  font-size: 18px;
+  font-size: 1.125rem;
   letter-spacing: -0.02em;
 }
 
 .modal-subtitle {
   margin: 4px 0 0;
-  font-size: 13px;
+  font-size: 0.8125rem;
   color: var(--text-muted);
   line-height: 1.45;
 }
@@ -1623,7 +1623,7 @@ button {
 
 .sync-card h3 {
   margin: 0;
-  font-size: 14px;
+  font-size: 0.875rem;
 }
 
 .sync-card-head {
@@ -1640,7 +1640,7 @@ button {
   gap: 6px;
   padding: 4px 10px;
   border-radius: 999px;
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 700;
 }
 
@@ -1650,13 +1650,13 @@ button {
 }
 
 .sync-last-time {
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--text-muted);
 }
 
 .field-label {
   display: block;
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 600;
   color: var(--text-muted);
   margin-bottom: 6px;
@@ -1675,7 +1675,7 @@ button {
 
 .code-box code {
   font-family: var(--font-mono);
-  font-size: 16px;
+  font-size: 1rem;
   font-weight: 700;
   letter-spacing: 0.06em;
   word-break: break-all;
@@ -1693,7 +1693,7 @@ button {
   background: var(--surface-solid);
   border-radius: var(--radius-sm);
   padding: 9px 12px;
-  font-size: 14px;
+  font-size: 0.875rem;
   outline: none;
 }
 
@@ -1717,13 +1717,13 @@ button {
 
 .help-text {
   margin: 0;
-  font-size: 13px;
+  font-size: 0.8125rem;
   color: var(--text-muted);
   line-height: 1.5;
 }
 
 .sync-security-note {
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   color: var(--text-muted);
   line-height: 1.5;
   padding: 8px 10px;
@@ -1740,7 +1740,7 @@ button {
   align-items: center;
   gap: 10px;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 
 .divider::before,
@@ -1754,7 +1754,7 @@ button {
 .alert-box {
   padding: 10px 12px;
   border-radius: var(--radius-sm);
-  font-size: 13px;
+  font-size: 0.8125rem;
   line-height: 1.5;
 }
 
@@ -1773,7 +1773,7 @@ button {
 
 .advanced-box summary {
   cursor: pointer;
-  font-size: 13px;
+  font-size: 0.8125rem;
   font-weight: 600;
   color: var(--text-muted);
 }
@@ -1798,7 +1798,7 @@ button {
   color: var(--text-muted);
   border-radius: var(--radius-sm);
   padding: 8px 6px;
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   font-weight: 700;
 }
 
@@ -1821,13 +1821,13 @@ button {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  font-size: 13.5px;
+  font-size: 0.84375rem;
   line-height: 1.55;
 }
 
 .guide-list code {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 0.75rem;
   padding: 1px 5px;
   border-radius: 4px;
   background: var(--surface-soft);
@@ -1857,7 +1857,7 @@ button {
   border-radius: var(--radius-md);
   background: #23221f;
   color: #f9f8f4;
-  font-size: 13.5px;
+  font-size: 0.84375rem;
   box-shadow: 0 12px 30px rgba(0, 0, 0, 0.3);
   animation: toast-in 0.18s ease-out;
 }
@@ -1872,7 +1872,7 @@ button {
   background: transparent;
   color: #ffd54f;
   font-weight: 700;
-  font-size: 13px;
+  font-size: 0.8125rem;
   padding: 2px 4px;
   white-space: nowrap;
 }
@@ -1911,7 +1911,7 @@ button {
   }
 
   .brand-name {
-    font-size: 15px;
+    font-size: 0.9375rem;
   }
 
   #new-note-btn {
@@ -1937,13 +1937,13 @@ button {
   .note-body,
   .check-text,
   .input-row input {
-    font-size: 16px;
+    font-size: 1rem;
   }
 
   .note-tool-btn {
     width: 34px;
     height: 34px;
-    font-size: 15px;
+    font-size: 0.9375rem;
   }
 
   /* 위젯은 휴대폰(iPhone 포함)에서도 사용자가 고른 글자 크기를 그대로 쓴다(위 16px 규칙보다
@@ -1969,11 +1969,21 @@ button {
 /* 한 화면에서 목록과 편집기 전환 */
 #back-to-widget-btn, #widget-guide-btn,
 .files-open :is(.filterbar, .topbar-center, #mobile-fab, #new-note-btn) { display: none !important; }
-#sections, #files, #workspace {
+.workspace-bar, #files, #workspace {
   width: min(100%, 960px);
   margin-inline: auto;
 }
-#sections { display: flex; gap: 4px; padding: 14px 12px 8px; }
+.workspace-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 6px 12px; }
+#sections { display: flex; flex-wrap: wrap; gap: 4px; }
+.display-settings { position: relative; margin-left: auto; font-size: .8125rem; }
+.display-settings summary { padding: 5px; cursor: pointer; }
+.display-options {
+  position: absolute; z-index: 5; right: 0; top: 100%; padding: 10px;
+  background: var(--surface-solid); border: 1px solid var(--border); border-radius: 8px;
+  display: grid; gap: 8px; width: max-content;
+}
+.display-options label { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.display-options select { font: inherit; }
 #sections button, #titles button, #catalog button, #task-switch, #connect-files input {
   color: var(--text);
   background: var(--surface-solid);
@@ -1984,7 +1994,7 @@ button {
   font: inherit;
   min-width: 0;
 }
-#sections button { flex: 1; padding-inline: 3px; font-size: clamp(13px, 3vw, 16px); }
+#sections button { min-height: 30px; padding: 4px 9px; border-radius: 8px; font-size: .8125rem; }
 #sections [aria-pressed=true], #titles [aria-pressed=true] {
   background: #ffe566;
   color: #221f1a;
@@ -2027,14 +2037,14 @@ button {
   background: var(--yellow-head);
 }
 .quick-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
-.quick-head h2 { margin: 0; font-size: 20px; letter-spacing: -0.01em; }
-.quick-head p, .quick-locked { margin: 0; color: var(--text-muted); font-size: 14px; }
+.quick-head h2 { margin: 0; font-size: 1.25rem; letter-spacing: -0.01em; }
+.quick-head p, .quick-locked { margin: 0; color: var(--text-muted); font-size: 0.875rem; }
 .quick-locked { margin-top: 12px; padding: 12px 14px; border-radius: var(--radius-md); background: var(--surface-soft); color: var(--text); }
 .quick-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
 #quick-send [hidden] { display: none; }
 .quick-progress { display: flex; align-items: center; gap: 10px; margin-top: 12px; }
 #quick-bar { flex: 1; min-width: 0; height: 8px; accent-color: var(--accent); }
-#quick-status { min-height: 1.4em; margin: 10px 0 0; font-size: 14px; color: var(--text-muted); overflow-wrap: anywhere; }
+#quick-status { min-height: 1.4em; margin: 10px 0 0; font-size: 0.875rem; color: var(--text-muted); overflow-wrap: anywhere; }
 #quick-status:empty { display: none; }
 #quick-list { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 6px; }
 .quick-item {
@@ -2075,11 +2085,11 @@ button {
 .quick-name:disabled { cursor: default; opacity: 0.6; }
 .quick-name[aria-busy=true] { opacity: 1; }
 .quick-name[aria-busy=true]::after { content: " 받는 중…"; font-weight: 400; color: var(--text-muted); }
-.quick-meta { display: flex; flex-wrap: wrap; gap: 2px 14px; margin: 2px 0 0; font-size: 13px; color: var(--text-muted); }
+.quick-meta { display: flex; flex-wrap: wrap; gap: 2px 14px; margin: 2px 0 0; font-size: 0.8125rem; color: var(--text-muted); }
 .quick-item.soon .quick-meta span:last-child { color: var(--danger); }
-.quick-empty { padding: 12px 0 2px; font-size: 14px; color: var(--text-muted); }
+.quick-empty { padding: 12px 0 2px; font-size: 0.875rem; color: var(--text-muted); }
 .file-actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 18px; }
-#transfer, .file-actions span { font-size: 14px; color: var(--text-muted); }
+#transfer, .file-actions span { font-size: 0.875rem; color: var(--text-muted); }
 @media (max-width: 640px) {
   #workspace.reading:has(#titles button) { grid-template-columns: minmax(0,1fr); }
   #titles { max-height: 28dvh; overflow: auto; }

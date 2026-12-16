@@ -1,7 +1,7 @@
 "use strict";
 
 // 앱 버전. 새 버전을 배포할 때 sw.js 의 VERSION(→ CACHE_NAME)과 같은 값으로 함께 올린다.
-const APP_VERSION = "v17";
+const APP_VERSION = "v18";
 
 const attachmentCloud = (() => {
   const chunkBytes = 3_000_000;
@@ -398,6 +398,8 @@ const attachmentCloud = (() => {
       relayUrl: DEFAULT_RELAY,
       viewMode: "grid",
       theme: "auto",
+      appScale: 100,
+      appFont: 100,
       widgetFontScale: 100, // 위젯 글자 크기(%), 이 기기에만 저장(동기화하지 않음)
       // 위젯 창 크기(이 기기에만 저장). W/H 는 사용자가 창 가장자리를 끌어 바꾼 크기(0 = 없음, 프리셋 사용)
       widgetWindowSize: "medium",
@@ -511,6 +513,7 @@ const attachmentCloud = (() => {
         } else if (msg.type === "settings-updated") {
           settings = loadSettings();
           applyTheme();
+          applyDisplaySettings();
           applyWidgetFontScale();
           updateWidgetWindowSizeUI();
           refreshSyncConnection();
@@ -526,6 +529,7 @@ const attachmentCloud = (() => {
       } else if (ev.key === SETTINGS_KEY) {
         settings = loadSettings();
         applyTheme();
+        applyDisplaySettings();
         applyWidgetFontScale();
         updateWidgetWindowSizeUI();
         refreshSyncConnection();
@@ -565,6 +569,24 @@ const attachmentCloud = (() => {
   function getEffectiveTheme() {
     if (["light", "sepia", "dark"].includes(settings.theme)) return settings.theme;
     return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  }
+
+  const displayControls = [["app-scale", "appScale"], ["app-font", "appFont"]];
+
+  function applyDisplaySettings() {
+    if (ui.widgetMode) return;
+    for (const [id, key] of displayControls) {
+      const select = byId(id);
+      select.value = String(settings[key]);
+      if (!select.value) select.value = "100";
+    }
+    document.documentElement.style.zoom = byId("app-scale").value + "%";
+    document.documentElement.style.fontSize = byId("app-font").value + "%";
+    requestAnimationFrame(() => {
+      document.querySelectorAll("#workspace .note-body").forEach(body => {
+        if (!body.nextElementSibling?.classList.contains("note-body-divider")) autoResizeTextarea(body);
+      });
+    });
   }
 
   function applyTheme() {
@@ -881,8 +903,8 @@ const attachmentCloud = (() => {
     requestAnimationFrame(() => {
       const card = document.querySelector(`.note-card[data-id="${id}"]`);
       if (card) {
-        const bodyInput = card.querySelector(".note-body");
-        if (bodyInput) bodyInput.focus();
+        const input = card.querySelector(".note-body") || card.querySelector(".check-text") || card.querySelector(".note-title");
+        input?.focus();
       }
     });
     return note;
@@ -2138,6 +2160,14 @@ const attachmentCloud = (() => {
   }
 
   function bindWorkspace() {
+    for (const [id, key] of displayControls) {
+      byId(id).onchange = event => {
+        settings[key] = Number(event.target.value);
+        saveSettings();
+        applyDisplaySettings();
+        broadcastSettingsChange();
+      };
+    }
     for (const button of byId("sections").children) {
       button.onclick = () => {
         if (!state.notes[selection.tasks]?.items?.length) selection.tasks = null;
@@ -2258,7 +2288,7 @@ const attachmentCloud = (() => {
     reconcileCards(
       container,
       notes,
-      note => createNoteCard(note, { ownerDoc: document }),
+      note => createNoteCard(note, { ownerDoc: document, checklistOnly: page === "tasks" }),
       keepCard
     );
 
@@ -2459,7 +2489,7 @@ const attachmentCloud = (() => {
     return divider;
   }
 
-  function createNoteCard(note, { isBoard = false, isWidget = false, isPip = false, showSyncDot = false, ownerDoc = document } = {}) {
+  function createNoteCard(note, { checklistOnly = false, isBoard = false, isWidget = false, isPip = false, showSyncDot = false, ownerDoc = document } = {}) {
     const card = ownerDoc.createElement("article");
     card.className = "note-card";
     card.dataset.id = note.id;
@@ -2637,20 +2667,20 @@ const attachmentCloud = (() => {
     });
 
     const bodyInput = ownerDoc.createElement("textarea");
-    bodyInput.className = "note-body";
-    bodyInput.placeholder = "여기에 메모를 적어보세요...";
-    bodyInput.value = note.body || "";
-    bodyInput.setAttribute("aria-label", "메모 내용");
-    bodyInput.addEventListener("input", () => {
-      autoResizeTextarea(bodyInput);
-      updateNote(note.id, { body: bodyInput.value }, { rerender: false });
-    });
-
-    content.append(titleInput, bodyInput);
-
-    // Checklist section (rendered if note has items)
+    content.append(titleInput);
     const hasChecklist = Array.isArray(note.items) && note.items.length > 0;
-    if (hasChecklist) content.append(createBodyDivider(note.id, bodyInput));
+    if (!checklistOnly) {
+      bodyInput.className = "note-body";
+      bodyInput.placeholder = "여기에 메모를 적어보세요...";
+      bodyInput.value = note.body || "";
+      bodyInput.setAttribute("aria-label", "메모 내용");
+      bodyInput.addEventListener("input", () => {
+        autoResizeTextarea(bodyInput);
+        updateNote(note.id, { body: bodyInput.value }, { rerender: false });
+      });
+      content.append(bodyInput);
+      if (hasChecklist) content.append(createBodyDivider(note.id, bodyInput));
+    }
     const history = checklistHistory(note);
     if (hasChecklist || history.past.length || history.future.length) {
       content.append(createChecklistTools(note, ownerDoc, history));
@@ -2830,7 +2860,7 @@ const attachmentCloud = (() => {
 
     // 붙인 뒤 본문 높이 맞추기: 그리드(끝없이 늘어남)와 위젯·PiP(상한 있음). 자유 보드는 제외.
     // PiP 카드는 그 창의 requestAnimationFrame 을 쓴다(본 창이 가려져 멈춰 있어도 동작).
-    if (!isBoard && !hasChecklist) {
+    if (!checklistOnly && !isBoard && !hasChecklist) {
       (ownerDoc.defaultView || window).requestAnimationFrame(() => autoResizeTextarea(bodyInput));
     }
 
@@ -4546,6 +4576,7 @@ const attachmentCloud = (() => {
     const backToWidgetBtn = document.getElementById("back-to-widget-btn");
     if (backToWidgetBtn) backToWidgetBtn.classList.toggle("hidden", !(ui.installedApp && !ui.widgetMode));
     applyTheme();
+    applyDisplaySettings();
     applyWidgetFontScale();
     applySavedWidgetWindowSizeOnLaunch();
     initWindowResizeMemory();
