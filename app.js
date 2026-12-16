@@ -1,7 +1,7 @@
 "use strict";
 
 // 앱 버전. 새 버전을 배포할 때 sw.js 의 VERSION(→ CACHE_NAME)과 같은 값으로 함께 올린다.
-const APP_VERSION = "v20";
+const APP_VERSION = "v21";
 
 const attachmentCloud = (() => {
   const chunkBytes = 3_000_000;
@@ -417,9 +417,11 @@ const attachmentCloud = (() => {
     return defaults;
   }
 
-  function saveSettings() {
+  function saveSettings(...keys) {
     try {
-      localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+      const stored = loadSettings();
+      for (const key of keys) stored[key] = settings[key];
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(stored));
     } catch {
       // Ignore
     }
@@ -502,6 +504,18 @@ const attachmentCloud = (() => {
   }
 
   // ===== Same-Device Cross-Tab / Widget Sync =====
+  function applyStoredSettings() {
+    const previous = settings;
+    settings = loadSettings();
+    applyTheme();
+    applyDisplaySettings();
+    applyWidgetFontScale();
+    updateWidgetWindowSizeUI();
+    if (settings.syncKey !== previous.syncKey || settings.relayUrl !== previous.relayUrl) {
+      refreshSyncConnection();
+    }
+  }
+
   function initLocalBroadcast() {
     if ("BroadcastChannel" in window) {
       broadcastChannel = new BroadcastChannel(CHANNEL_NAME);
@@ -511,12 +525,7 @@ const attachmentCloud = (() => {
         if (msg.type === "state-updated") {
           reloadStateFromStorage();
         } else if (msg.type === "settings-updated") {
-          settings = loadSettings();
-          applyTheme();
-          applyDisplaySettings();
-          applyWidgetFontScale();
-          updateWidgetWindowSizeUI();
-          refreshSyncConnection();
+          applyStoredSettings();
         }
       };
     }
@@ -527,12 +536,7 @@ const attachmentCloud = (() => {
       } else if (ev.key?.startsWith(BODY_HEIGHT_KEY_PREFIX)) {
         applyStoredBodyHeight(ev.key.slice(BODY_HEIGHT_KEY_PREFIX.length));
       } else if (ev.key === SETTINGS_KEY) {
-        settings = loadSettings();
-        applyTheme();
-        applyDisplaySettings();
-        applyWidgetFontScale();
-        updateWidgetWindowSizeUI();
-        refreshSyncConnection();
+        applyStoredSettings();
       }
     });
   }
@@ -600,7 +604,7 @@ const attachmentCloud = (() => {
 
   function changeTheme(event) {
     settings.theme = event.target.value;
-    saveSettings();
+    saveSettings("theme");
     applyTheme();
     broadcastSettingsChange();
   }
@@ -645,7 +649,7 @@ const attachmentCloud = (() => {
     const next = WIDGET_FONT_STEPS[Math.min(WIDGET_FONT_STEPS.length - 1, Math.max(0, idx + dir))];
     if (next === getWidgetFontScale()) return;
     settings.widgetFontScale = next;
-    saveSettings();
+    saveSettings("widgetFontScale");
     applyWidgetFontScale();
     broadcastSettingsChange();
   }
@@ -774,7 +778,7 @@ const attachmentCloud = (() => {
     settings.widgetWindowSize = key;
     settings.widgetWindowW = 0;
     settings.widgetWindowH = 0;
-    saveSettings();
+    saveSettings("widgetWindowSize", "widgetWindowW", "widgetWindowH");
     broadcastSettingsChange();
     updateWidgetWindowSizeUI();
 
@@ -815,7 +819,7 @@ const attachmentCloud = (() => {
         if (w === settings.widgetWindowW && h === settings.widgetWindowH) return;
         settings.widgetWindowW = w;
         settings.widgetWindowH = h;
-        saveSettings();
+        saveSettings("widgetWindowW", "widgetWindowH");
         broadcastSettingsChange();
         updateWidgetWindowSizeUI();
       }, 600);
@@ -937,9 +941,8 @@ const attachmentCloud = (() => {
   function deleteNote(id) {
     const note = state.notes[id];
     if (!note || note.deleted) return;
-    const backup = JSON.parse(JSON.stringify(note));
     note.deleted = true;
-    note.updatedAt = Date.now();
+    note.updatedAt = Math.max(Date.now(), (note.updatedAt || 0) + 1);
     persistState({ changedNoteId: id });
     scheduleNotePush(id, 200);
     renderAll();
@@ -948,15 +951,44 @@ const attachmentCloud = (() => {
       closePipWindow();
     }
 
-    showToast("포스트잇을 삭제했습니다.", {
+    showToast("휴지통으로 옮겼습니다.", {
       actionLabel: "되돌리기",
-      onAction: () => {
-        state.notes[id] = { ...backup, deleted: false, updatedAt: Date.now() };
-        persistState({ changedNoteId: id });
-        scheduleNotePush(id, 200);
-        renderAll();
-      }
+      onAction: () => restoreNote(id)
     });
+  }
+
+  function restoreNote(id) {
+    absorbNewerStoredNotes(readStoredNotes());
+    const note = state.notes[id];
+    if (!note?.deleted || note.missingContent) return;
+    note.deleted = false;
+    note.updatedAt = Math.max(Date.now(), (note.updatedAt || 0) + 1);
+    persistState({ changedNoteId: id });
+    scheduleNotePush(id, 200);
+    renderAll();
+    showToast("복원했습니다.");
+  }
+
+  function renderTrash() {
+    const list = byId("trash-list");
+    const deleted = Object.values(state.notes).filter(n => n.deleted)
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+    list.replaceChildren();
+    for (const note of deleted) {
+      const row = document.createElement("div");
+      row.className = "trash-row";
+      const label = document.createElement("span");
+      label.textContent = note.title || note.body || note.items?.[0]?.text || "제목 없음";
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "btn btn-soft";
+      button.disabled = Boolean(note.missingContent);
+      button.textContent = note.missingContent ? "원본 없음" : "복원";
+      button.onclick = () => restoreNote(note.id);
+      row.append(label, button);
+      list.append(row);
+    }
+    if (!deleted.length) list.textContent = "휴지통이 비어 있습니다.";
   }
 
   function duplicateNote(id) {
@@ -1018,14 +1050,19 @@ const attachmentCloud = (() => {
 
     for (const raw of incomingList) {
       if (!raw || typeof raw !== "object" || !raw.id) continue;
-      const normalized = normalizeIncomingNote(raw);
-      const existing = state.notes[normalized.id];
+      const existing = state.notes[raw.id];
+      const markerOnly = raw.deleted && (raw.missingContent || !("body" in raw || "items" in raw || "title" in raw));
+      const normalized = markerOnly && existing && !existing.missingContent
+        ? { ...existing, updatedAt: raw.updatedAt, deleted: true }
+        : normalizeIncomingNote(raw);
+      if (markerOnly && (!existing || existing.missingContent)) normalized.missingContent = true;
       if (!existing) {
         state.notes[normalized.id] = normalized;
         changed = true;
         changedIds.push(normalized.id);
         if (!normalized.deleted) addedCount++;
-      } else if (normalized.updatedAt > (existing.updatedAt || 0)) {
+      } else if (normalized.updatedAt > (existing.updatedAt || 0) ||
+          (existing.missingContent && normalized.deleted && !markerOnly && normalized.updatedAt === existing.updatedAt)) {
         state.notes[normalized.id] = normalized;
         changed = true;
         changedIds.push(normalized.id);
@@ -1432,22 +1469,19 @@ const attachmentCloud = (() => {
     const allNotes = JSON.parse(JSON.stringify(Object.values(state.notes)));
 
     // 받는 쪽은 chunk 80개(약 84KB)를 넘는 메시지를 버리므로, 메모가 많아도 전달되도록
-    // 스냅샷을 여러 묶음으로 나눈다. 삭제 표시(deleted) 메모는 본문 없이 id·시각만 보낸다.
+    // 휴지통의 내용까지 포함해 스냅샷을 여러 묶음으로 나눈다.
     const encoder = new TextEncoder();
     const batches = [];
     let batch = [];
     let batchBytes = 0;
     for (const note of allNotes) {
-      const wire = note.deleted
-        ? { id: note.id, deleted: true, createdAt: note.createdAt, updatedAt: note.updatedAt }
-        : note;
-      const size = encoder.encode(JSON.stringify(wire)).length;
+      const size = encoder.encode(JSON.stringify(note)).length;
       if (batch.length > 0 && batchBytes + size > SNAPSHOT_BATCH_BYTES) {
         batches.push(batch);
         batch = [];
         batchBytes = 0;
       }
-      batch.push({ wire, original: note });
+      batch.push(note);
       batchBytes += size;
     }
     if (batch.length > 0) batches.push(batch);
@@ -1457,13 +1491,13 @@ const attachmentCloud = (() => {
       const sent = await enqueueRelayEnvelope({
         type: "snapshot",
         from: state.deviceId,
-        notes: part.map((p) => p.wire)
+        notes: part
       });
       if (!sent) {
         ok = false;
         break;
       }
-      for (const { original } of part) {
+      for (const original of part) {
         if (JSON.stringify(state.notes[original.id]) === JSON.stringify(original)) clearNoteDirty(original.id);
       }
     }
@@ -1596,7 +1630,7 @@ const attachmentCloud = (() => {
 
       if (normalized.length >= 6) {
         settings.syncKey = normalized;
-        saveSettings();
+        saveSettings("syncKey");
         broadcastSettingsChange();
         showToast("동기화 방에 연결했습니다. 메모를 불러오는 중...");
         await refreshSyncConnection({ isNewJoin: true });
@@ -2164,7 +2198,7 @@ const attachmentCloud = (() => {
     for (const [id, key] of displayControls) {
       byId(id).onchange = event => {
         settings[key] = Number(event.target.value);
-        saveSettings();
+        saveSettings(key);
         applyDisplaySettings();
         broadcastSettingsChange();
       };
@@ -2247,6 +2281,7 @@ const attachmentCloud = (() => {
   }
 
   function renderAll({ preserveActiveFocus = false, changedNoteIds = null } = {}) {
+    if (!byId("trash-modal").classList.contains("hidden")) renderTrash();
     if (ui.widgetMode) {
       renderWidgetMode({ preserveActiveFocus, changedNoteIds });
       return;
@@ -2607,7 +2642,7 @@ const attachmentCloud = (() => {
       const delBtn = ownerDoc.createElement("button");
       delBtn.type = "button";
       delBtn.className = "note-tool-btn danger";
-      delBtn.title = "삭제";
+      delBtn.title = "휴지통으로 이동";
       delBtn.textContent = "✕";
       delBtn.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -3527,7 +3562,7 @@ const attachmentCloud = (() => {
     settings.widgetWindowSize = key;
     settings.widgetWindowW = 0;
     settings.widgetWindowH = 0;
-    saveSettings();
+    saveSettings("widgetWindowSize", "widgetWindowW", "widgetWindowH");
     broadcastSettingsChange();
     updateWidgetWindowSizeUI();
     if (!resized) showPipResizeMessage();
@@ -3944,6 +3979,7 @@ const attachmentCloud = (() => {
     const el = document.getElementById(id);
     if (!el) return;
     el.classList.remove("hidden");
+    if (id === "trash-modal") renderTrash();
     if (id === "sync-modal") updateSyncModalUI();
     if (id === "widget-modal") updateWidgetModalUI();
   }
@@ -4112,7 +4148,7 @@ const attachmentCloud = (() => {
           setWidgetFontPopoverOpen(false);
           if (focusWasInside && widgetFontBtnEl) widgetFontBtnEl.focus();
         }
-        ["sync-modal", "widget-modal", "snapshot-modal"].forEach(closeModal);
+        ["sync-modal", "widget-modal", "snapshot-modal", "trash-modal"].forEach(closeModal);
       }
     });
 
@@ -4127,6 +4163,7 @@ const attachmentCloud = (() => {
     });
 
     bindWorkspace();
+    byId("open-trash").onclick = () => openModal("trash-modal");
     // Header actions
     document.getElementById("new-note-btn").addEventListener("click", newEntry);
     document.getElementById("mobile-fab").addEventListener("click", newEntry);
@@ -4175,7 +4212,7 @@ const attachmentCloud = (() => {
         return;
       }
       settings.syncKey = generateSyncCode();
-      saveSettings();
+      saveSettings("syncKey");
       broadcastSettingsChange();
       updateSyncModalUI();
       showToast("새 동기화 코드를 만들었습니다!");
@@ -4196,7 +4233,7 @@ const attachmentCloud = (() => {
       }
       settings.syncKey = code;
       input.value = "";
-      saveSettings();
+      saveSettings("syncKey");
       broadcastSettingsChange();
       updateSyncModalUI();
       showToast("동기화 방에 연결했습니다.");
@@ -4249,7 +4286,7 @@ const attachmentCloud = (() => {
     document.getElementById("disconnect-sync-btn").addEventListener("click", () => {
       disconnectFiles();
       settings.syncKey = "";
-      saveSettings();
+      saveSettings("syncKey");
       dirtyNoteIds.clear();
       saveDirtyIds();
       closeEventSource();
@@ -4318,7 +4355,7 @@ const attachmentCloud = (() => {
       const input = document.getElementById("relay-url-input");
       settings.relayUrl = sanitizeRelayUrl(input.value);
       input.value = settings.relayUrl;
-      saveSettings();
+      saveSettings("relayUrl");
       broadcastSettingsChange();
       showToast(`릴레이 서버를 ${settings.relayUrl}로 저장했습니다.`);
       if (settings.syncKey) {
@@ -4487,6 +4524,7 @@ const attachmentCloud = (() => {
 
   // 새로 고치면 쓰던 글·열린 항상 위에(PiP) 창이 사라질 수 있는 상태인지
   function isUserBusyForReload() {
+    if (byId("drive-storage").getAttribute("aria-busy") === "true") return true;
     if (ui.activePip && ui.activePip.win && !ui.activePip.win.closed) return true;
     const active = document.activeElement;
     if (active && (active.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName))) return true;
@@ -4541,6 +4579,11 @@ const attachmentCloud = (() => {
 
   // 서비스 워커를 먼저 새로 받아 두고(최대 3초 기다림) 새로 고친다.
   async function reloadForNewVersion() {
+    if (byId("drive-storage").getAttribute("aria-busy") === "true") {
+      showToast("Google Drive 작업이 끝난 뒤 업데이트하세요.");
+      ui.versionNoticeShown = "";
+      return;
+    }
     ui.reloadingForVersion = true;
     try {
       if (canUseServiceWorker()) {

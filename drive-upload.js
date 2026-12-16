@@ -9,6 +9,7 @@
   const connect = get("drive-connect");
   const upload = get("drive-upload");
   const status = get("drive-status");
+  const sessionKey = "my-memo-drive-tab-v1";
   let session;
   let sdk;
   let busy = false;
@@ -18,6 +19,27 @@
     key.value = localStorage.getItem("drive-public-picker-key") || "";
   } catch { /* 입력한 설정으로 현재 창에서 연결할 수 있다. */ }
   get("drive-setup").open = !client.value || !key.value;
+
+  function clearSession() {
+    session = null;
+    try { sessionStorage.removeItem(sessionKey); } catch { /* 탭 저장소 사용 불가 */ }
+  }
+
+  try {
+    const cached = JSON.parse(sessionStorage.getItem(sessionKey));
+    if (cached?.token && cached.expires > Date.now() && cached.client === client.value && cached.folder === folder) {
+      session = cached;
+      status.textContent = "동기화 파일 폴더 연결됨 · 업로드할 파일을 선택하세요.";
+    } else {
+      clearSession();
+    }
+  } catch { clearSession(); }
+  controls();
+  get("drive-disconnect").onclick = () => {
+    clearSession();
+    controls();
+    status.textContent = "이 탭의 Drive 연결을 해제했습니다.";
+  };
 
   function script(url, ready) {
     if (ready()) return Promise.resolve();
@@ -34,6 +56,8 @@
   }
 
   function controls() {
+    get("drive-storage").setAttribute("aria-busy", String(busy));
+    get("drive-disconnect").disabled = busy || !session;
     connect.disabled = busy;
     upload.disabled = busy || !session;
     client.disabled = key.disabled = busy;
@@ -89,7 +113,7 @@
       ...options.headers, Authorization: "Bearer " + session.token
     } });
     if (response.status === 401) {
-      session = null;
+      clearSession();
       throw new Error("Google 연결이 만료되었습니다. 다시 연결하세요.");
     }
     if (!response.ok) {
@@ -113,7 +137,7 @@
       return;
     }
     busy = true;
-    session = null;
+    clearSession();
     controls();
     try {
       await prepare();
@@ -131,13 +155,16 @@
       const metadata = await info.json();
       if (metadata.trashed || !metadata.capabilities?.canAddChildren) throw new Error("이 계정에는 폴더에 파일을 추가할 권한이 없습니다.");
       try {
+        sessionStorage.setItem(sessionKey, JSON.stringify({ ...session, client: id, folder }));
+      } catch { /* 현재 창에서만 연결 유지 */ }
+      try {
         localStorage.setItem("drive-public-client", id);
         localStorage.setItem("drive-public-picker-key", key.value.trim());
       } catch { /* 현재 세션에서는 계속 사용할 수 있다. */ }
       get("drive-setup").open = false;
       status.textContent = "동기화 파일 폴더 연결됨 · 업로드할 파일을 선택하세요.";
     } catch (error) {
-      session = null;
+      clearSession();
       status.textContent = error.message;
     } finally {
       busy = false;
@@ -146,7 +173,7 @@
   };
   upload.onclick = () => {
     if (!session || Date.now() >= session.expires) {
-      session = null;
+      clearSession();
       controls();
       status.textContent = "Google 연결이 만료되었습니다. 다시 연결하세요.";
       return;
