@@ -4,23 +4,24 @@
 >
 > 작업할 때마다: ① 열린 일 표의 상태를 고치고, ② 해결된 항목은 ‘해결된 일’로 옮기고, ③ 변경 이력 맨 위에 새 버전 섹션을 추가하고, ④ 앱 버전이 바뀌면 [버전 기록](../CHANGELOG.md)에도 사용자 관점으로 적는다.
 
-## 현재 상태 (v23, 2026-12-16 기준)
+## 현재 상태 (v24, 2026-12-16 기준)
 
 | 항목 | 내용 |
 |---|---|
 | 형태 | GitHub Pages에 그대로 올리는 정적 웹앱. 빌드 도구·npm·외부 CDN 없음. 경로는 모두 상대 경로 |
 | 주소 | https://wisestar311.github.io/my-memo/ |
 | 파일 | `index.html`(세 탭·위젯·모달) · `style.css`(테마 변수·포스트잇·반응형. 맨 끝 ‘v23 화면 디자인’ 절이 현재 화면 구성을 정한다) · `app.js`(즉시 실행 함수 하나에 저장→테마·설정→메모 CRUD→ntfy E2EE 동기화→스냅샷→렌더링·탭→체크리스트→위젯·PiP→이벤트→서비스 워커·버전 확인→`init`) · `drive-upload.js`(Google Drive 업로드) · `sw.js`(앱 셸 캐시) · `manifest.json` |
-| 버전 | `app.js`의 `APP_VERSION`과 `sw.js`의 `VERSION`을 항상 같이 올린다. 현재 둘 다 `v23` |
-| 브라우저 저장 키 | `mymemo_data_v1`(메모·체크리스트·휴지통), `mymemo_settings_v1`(기기별 설정), `mymemo_dirty_v1`(동기화 전송 대기열), `mymemo_body_height_v1:<메모ID>`(본문 높이, 동기화 제외), `mymemo_pinned_widget`, `mymemo_sw_reload_at`(sessionStorage). Drive 세션은 탭의 sessionStorage에 만료 시각과 함께 보관 |
+| 버전 | `app.js`의 `APP_VERSION`과 `sw.js`의 `VERSION`을 항상 같이 올린다. 현재 둘 다 `v24` |
+| 브라우저 저장 키 | `mymemo_data_v1`(메모·체크리스트·휴지통), `mymemo_settings_v1`(기기별 설정), `mymemo_dirty_v1`(동기화 전송 대기열), `mymemo_body_height_v1:<메모ID>`(본문 높이, 동기화 제외), `mymemo_pinned_widget`, `mymemo_sw_reload_at`(sessionStorage), `drive-public-client`·`drive-public-picker-key`·`drive-public-updated`(Google 앱 설정과 저장 시각, 기기 간 동기화됨). Drive 세션은 탭의 sessionStorage에 만료 시각과 함께 보관 |
 | 외부 서비스 | ① ntfy 릴레이(기본 `https://ntfy.sh`): 메모 동기화와 빠른 보내기. 무료 한도 파일당 약 2MB, 3시간 보관 ② Google Identity(`accounts.google.com/gsi/client`)와 Drive API: 오래 보관 → Google Drive 업로드, `drive.file` 범위 (별도 API 저장소는 v23에서 삭제) |
 | 사용법 문서 | `README.md`(전체), `docs/USER_GUIDE.md`(요약) |
-| 배포 | v22·v23은 브랜치 `claude/handover-cleanup`에만 있고 **Pages에 배포하지 않았다**. 배포 후에는 이 칸에 반영 버전과 확인 날짜를 적는다 |
+| 배포 | v23까지 main 머지·Pages 배포 완료(PR #25, 2026-12-16, Pages 작업 성공). v24는 브랜치 `claude/drive-settings-sync` → main 머지 대상 |
 
 ### 보안에 관한 판단
 
 - **Drive 접근 토큰을 sessionStorage에 두는 것**: 같은 페이지에서 실행되는 스크립트는 토큰을 읽을 수 있다(XSS 위험). 다음 이유로 받아들일 만하다고 판단했다. 앱은 외부 라이브러리를 쓰지 않고, 사용자 입력은 `textContent`로 넣는다. 토큰은 탭을 닫으면 사라지며 약 1시간 뒤 만료된다. 범위가 `drive.file`이라 앱이 만든 파일만 다룬다. **예외**: Google 로그인 스크립트(`gsi/client`)는 외부에서 불러오는 유일한 스크립트이므로, Google이 이 스크립트를 바꾸면 페이지 전체에 영향을 줄 수 있다. Drive 기능을 쓰는 한 피할 수 없다.
 - 메모 동기화 코드와 빠른 보내기 키는 브라우저 밖으로 나가지 않는다. 릴레이는 암호문만 본다.
+- v24부터 Google 앱 설정(OAuth 클라이언트 ID·Picker API 키)을 같은 암호화 채널로 다른 기기에 보낸다. 두 값은 웹 페이지에 원래 공개되는 식별자라 비밀번호급은 아니지만, 동기화 코드를 아는 사람은 받을 수 있다. 액세스 토큰은 보내지 않는다.
 
 ## 열린 일
 
@@ -32,7 +33,8 @@
 | 5 | 저장 공간 부족 시 경고가 실제로 뜨는지 | v16 | 실기기 검증 | 미확인 |
 | 6 | 접힌 묶음이 있는 목록에서 끌어 옮기기, 위젯 체크리스트가 스크롤된 상태에서 끌 때 위치 오차 | v12 | 실기기 검증 | 미확인 |
 | 7 | 설치형 앱에서 상단 ‘📌 위젯으로’ 버튼이 다시 보이는지(v22에서 CSS 숨김 해제) | v22 | 실기기 검증 | 미확인 |
-| 8 | v23 배포 후 Pages 반영 버전 확인 | v23 | 배포 | 대기 |
+| 8 | v24 배포 후 Pages 반영 버전 확인 | v24 | 배포 | 대기 |
+| 10 | 실제 Google 계정으로: 설정 저장 → 다른 기기에 자동 입력 → 연결, 끌어다 놓기로 여러 파일 업로드, 오래 보관을 펼칠 때 폴더 새 탭(설치형 앱·iOS에서 앱을 떠나는지) | v24 | 실기기 검증 | 미확인 |
 | 9 | v23 새 디자인을 iPhone·iPad Safari에서 확인: 테이프 위치, 본문 공책 줄과 글줄 정렬, 체크리스트 선택 제목, 360px 이하 탭 줄. `color-mix`·`:has`·개별 `rotate`/`translate` 속성은 Safari 16.2 이상 필요 | v23 | 실기기 검증 | 미확인 |
 
 ### 알려진 제약 (고치지 않기로 한 것)
@@ -60,6 +62,17 @@
 | 위젯 안내 모달을 본 화면에서 열 수 없음(`#widget-guide-btn`·`#back-to-widget-btn`을 CSS가 항상 숨김) | 2026-12-14 검토 | v22에서 수정 | 안내는 **화면 설정 → ⧉ 위젯·앱 설치 안내**로 이동(상단에 두면 375px 화면에서 상단 줄이 한 줄 늘어남). ‘위젯으로’ 버튼은 설치형 앱에서만 보이도록 기존 JS 규칙을 되살림 |
 
 ## 변경 이력 (최신순)
+
+### v24 · 파일 동기화 탭, Google 앱 설정 동기화, 끌어다 놓기 (2026-12-16)
+
+- **탭 이름** — ‘동기화 파일’ → **파일 동기화**. Drive 폴더 이름 ‘동기화 파일’은 실제 폴더명이므로 그대로 두고, 제목을 ‘Google Drive ‘동기화 파일’ 폴더’로 바꿔 구분했다.
+- **설정 저장** — Google 앱 설정에 `#drive-save` 버튼을 추가했다. 클라이언트 ID(`숫자-문자.apps.googleusercontent.com`)와 키(영문·숫자·_·-, 20~100자) 형식을 검사한 뒤 저장한다. Google 연결에 성공해도 같은 `saveConfig`로 저장한다. 값이 바뀌었거나 처음 저장할 때만 `drive-public-updated`를 현재 시각으로 올린다.
+- **설정 동기화** — `drive-upload.js`가 저장 후 `drive-config-saved` 이벤트를 보내고, `app.js`의 `pushDriveConfig`가 `{type:"drive-config", client, key, updatedAt}`를 메모와 같은 E2EE 채널로 보낸다. 보내는 때: 저장 직후, 전체 스냅샷을 보낸 뒤, 동기화 (재)연결 때, 메모가 없는 기기가 hello에 답할 때. 받는 쪽 `applyIncomingDriveConfig`는 형식이 맞고, 자기 값이 비었거나 받은 시각이 더 최근일 때만 덮어쓴다(하루 이상 미래 시각은 버림). 이후 `drive-config-received` 이벤트로 입력란을 다시 채운다. 입력 중이거나 연결 중이면 입력란은 건드리지 않는다. 다른 탭의 변경은 `storage` 이벤트로 반영한다. v23 이하 기기는 이 메시지를 무시한다.
+- **오래 보관 → 폴더 열기** — `<summary>` 클릭으로 패널을 펼칠 때만 `window.open`으로 폴더를 새 탭에 연다(클릭 안에서 열어 팝업 차단을 피함). 접을 때는 열지 않는다.
+- **끌어다 놓기** — `#drive-storage`에 파일을 놓으면 `uploadFiles`가 차례로 올린다. 실패한 파일에서 멈추고 몇 개를 저장했는지 알려 준다. 연결 전이면 ‘먼저 Google 계정 연결’ 안내를 보인다. 파일 선택도 `multiple`로 바꿨다. 점선 안내 상자는 마우스가 없는 기기(`hover: none`)에서는 숨긴다. 놓을 자리를 벗어난 파일이 브라우저에서 열려 앱을 떠나지 않도록 창 전체의 파일 `dragover`·`drop` 기본 동작을 막는다.
+- **화면** — 설정 입력란 스타일과 비활성 버튼 표시(`.btn:disabled`)를 추가했다.
+- **검증** — `node --check` 통과. 모의 릴레이와 브라우저 프로필 3개로: 기존 설정 전달, 최신 값 우선, 잘못된 형식 거부 안내, 저장 버튼 동기화, 오래된 기기의 설정이 최신 값을 덮어쓰지 않음(오히려 최신으로 갱신됨)을 확인했다. 모의 Google API로 오래 보관 첫 클릭에만 폴더 탭이 열리는 것, 끌어다 놓은 파일 2개가 순서대로 업로드되는 것, 미연결 시 안내를 확인했다. 기존 탭·휴지통·위젯 회귀 테스트 통과, 콘솔 오류 0건.
+- **미확인** — 열린 일 #10.
 
 ### v23 · API 저장소 삭제와 새 화면 디자인 (2026-12-16)
 

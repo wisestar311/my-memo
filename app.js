@@ -1,7 +1,7 @@
 "use strict";
 
 // 앱 버전. 새 버전을 배포할 때 sw.js 의 VERSION(→ CACHE_NAME)과 같은 값으로 함께 올린다.
-const APP_VERSION = "v23";
+const APP_VERSION = "v24";
 
 (() => {
   // ===== Constants =====
@@ -1091,6 +1091,9 @@ const APP_VERSION = "v23";
       from: state.deviceId,
       ts: Date.now()
     });
+
+    // 5. 오프라인일 때 저장한 Google 앱 설정도 다시 연결되면 보낸다(받는 쪽이 최신 여부를 판단).
+    pushDriveConfig();
   }
 
   function openRelayStream() {
@@ -1252,6 +1255,8 @@ const APP_VERSION = "v23";
     } else if (env.type === "snapshot" && Array.isArray(env.notes)) {
       mergeNotesList(env.notes);
       updateSyncModalUI();
+    } else if (env.type === "drive-config") {
+      applyIncomingDriveConfig(env);
     } else if (env.type === "hello" && env.from) {
       // Respond to online peer with our notes (throttled per peer to avoid storms)
       const prev = lastPeerReplyAt.get(env.from) || 0;
@@ -1260,6 +1265,8 @@ const APP_VERSION = "v23";
         const allNotes = Object.values(state.notes);
         if (allNotes.length > 0) {
           pushFullSnapshot();
+        } else {
+          pushDriveConfig();
         }
       }
     }
@@ -1353,11 +1360,61 @@ const APP_VERSION = "v23";
       }
     }
     if (ok) {
+      await pushDriveConfig();
       ui.lastSyncAt = Date.now();
       setSyncStatus("connected");
     }
     return ok;
   }
+
+  // ===== Google 앱 설정(OAuth 클라이언트 ID·Picker API 키) 동기화 =====
+  // drive-upload.js 가 ‘설정 저장’ 또는 Google 연결 성공 때 형식을 검사한 값을 localStorage 에 저장하고
+  // "drive-config-saved" 를 알린다.
+  // 메모와 같은 종단간 암호화 채널로 보내며, 받은 쪽은 저장 시각이 더 최근일 때만 덮어쓴다.
+  const DRIVE_CONFIG_KEYS = { client: "drive-public-client", key: "drive-public-picker-key", updatedAt: "drive-public-updated" };
+  const DRIVE_CLIENT_RE = /^\d+-[\w-]+\.apps\.googleusercontent\.com$/;
+  const DRIVE_KEY_RE = /^[A-Za-z0-9_-]{20,100}$/;
+
+  function readDriveConfig() {
+    try {
+      return {
+        client: localStorage.getItem(DRIVE_CONFIG_KEYS.client) || "",
+        key: localStorage.getItem(DRIVE_CONFIG_KEYS.key) || "",
+        updatedAt: Number(localStorage.getItem(DRIVE_CONFIG_KEYS.updatedAt)) || 0
+      };
+    } catch {
+      return { client: "", key: "", updatedAt: 0 };
+    }
+  }
+
+  async function pushDriveConfig() {
+    if (!syncCreds || !navigator.onLine) return false;
+    const config = readDriveConfig();
+    if (!DRIVE_CLIENT_RE.test(config.client) || !DRIVE_KEY_RE.test(config.key)) return false;
+    return enqueueRelayEnvelope({ type: "drive-config", from: state.deviceId, ...config });
+  }
+
+  function applyIncomingDriveConfig(env) {
+    const client = typeof env.client === "string" ? env.client.trim() : "";
+    const key = typeof env.key === "string" ? env.key.trim() : "";
+    const updatedAt = Number(env.updatedAt) || 0;
+    if (!DRIVE_CLIENT_RE.test(client) || !DRIVE_KEY_RE.test(key) || updatedAt > Date.now() + 86400000) return;
+    const local = readDriveConfig();
+    if (local.client === client && local.key === key) return;
+    const localEmpty = !local.client || !local.key;
+    if (!localEmpty && updatedAt <= local.updatedAt) return;
+    try {
+      localStorage.setItem(DRIVE_CONFIG_KEYS.client, client);
+      localStorage.setItem(DRIVE_CONFIG_KEYS.key, key);
+      localStorage.setItem(DRIVE_CONFIG_KEYS.updatedAt, String(updatedAt));
+    } catch {
+      return;
+    }
+    document.dispatchEvent(new CustomEvent("drive-config-received"));
+    showToast("다른 기기의 Google 앱 설정을 받았습니다.");
+  }
+
+  document.addEventListener("drive-config-saved", () => { pushDriveConfig(); });
 
   function enqueueRelayEnvelope(envelope) {
     const task = pushQueue.then(() => sendRelayEnvelope(envelope));

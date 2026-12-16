@@ -69,7 +69,7 @@
       <nav id="sections" aria-label="작업 화면">
         <button data-page="tasks">체크리스트</button>
         <button data-page="notes">메모</button>
-        <button data-page="files">동기화 파일</button>
+        <button data-page="files">파일 동기화</button>
       </nav>
       <button type="button" id="open-trash" class="btn btn-soft">휴지통</button>
       <details class="display-settings">
@@ -116,19 +116,22 @@
       <details id="long-term">
         <summary>오래 보관</summary>
         <section id="drive-storage" aria-label="Google Drive 저장소">
-          <h3>Google Drive · 동기화 파일</h3>
+          <h3>Google Drive ‘동기화 파일’ 폴더</h3>
           <details id="drive-setup">
             <summary>Google 앱 설정</summary>
             <label>웹 OAuth 클라이언트 ID <input id="drive-client" autocomplete="off" placeholder="…apps.googleusercontent.com"></label>
             <label>브라우저용 Picker API 키 <input id="drive-picker-key" autocomplete="off"></label>
+            <button id="drive-save" class="btn btn-soft" type="button">설정 저장</button>
+            <p class="drive-setup-note">저장하면 이 브라우저에 기억하고, 메모 동기화로 연결된 기기에도 보냅니다.</p>
           </details>
           <div class="file-actions">
             <button id="drive-connect" class="btn btn-soft" type="button">Google 계정 연결</button>
             <button id="drive-upload" class="btn btn-primary" type="button" disabled>파일 업로드</button>
             <button id="drive-disconnect" class="btn btn-soft" type="button" disabled>Drive 연결 해제</button>
-            <input id="drive-file" type="file" hidden>
-            <a href="https://drive.google.com/drive/folders/17tBq8kzFsCWL4ZpAmiAggqgQ4joZ9IrO" target="_blank" rel="noopener noreferrer">폴더 열기</a>
+            <input id="drive-file" type="file" multiple hidden>
+            <a id="drive-folder-link" href="https://drive.google.com/drive/folders/17tBq8kzFsCWL4ZpAmiAggqgQ4joZ9IrO" target="_blank" rel="noopener noreferrer">폴더 열기</a>
           </div>
+          <div id="drive-drop" class="drive-drop" aria-hidden="true">여기에 파일을 끌어다 놓으면 폴더에 올립니다</div>
           <p id="drive-status" role="status">연결 후 선택한 파일을 이 폴더에 원본으로 저장합니다.</p>
         </section>
       </details>

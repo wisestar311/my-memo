@@ -2323,3 +2323,36 @@ body { background: var(--bg); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
 }
+
+#drive-setup .drive-setup-note { margin: 6px 0 0; font-size: 0.8125rem; color: var(--text-muted); }
+#drive-setup label { display: block; margin-bottom: 8px; }
+#drive-setup input { width: 100%; margin-top: 4px; }
+#drive-setup input {
+  min-height: 40px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-solid);
+  font-size: 1rem;
+}
+#drive-setup input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.btn:disabled { opacity: 0.45; cursor: default; transform: none; }
+
+.drive-drop {
+  display: grid;
+  place-items: center;
+  min-height: 84px;
+  margin-top: 14px;
+  padding: 14px;
+  border: 1.5px dashed var(--border);
+  border-radius: 12px;
+  color: var(--text-muted);
+  font-size: 0.875rem;
+  text-align: center;
+}
+#drive-storage.is-drop-target .drive-drop {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--text);
+}
+@media (hover: none) { .drive-drop { display: none; } }

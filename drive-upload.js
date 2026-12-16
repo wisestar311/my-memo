@@ -14,11 +14,60 @@
   let sdk;
   let busy = false;
 
-  try {
-    client.value = localStorage.getItem("drive-public-client") || "";
-    key.value = localStorage.getItem("drive-public-picker-key") || "";
-  } catch { /* 입력한 설정으로 현재 창에서 연결할 수 있다. */ }
-  get("drive-setup").open = !client.value || !key.value;
+  // 저장된 Google 앱 설정을 입력란에 채운다. 동기화로 다른 기기의 설정을 받거나
+  // 다른 탭에서 바뀌었을 때도 다시 읽는다(입력 중이거나 연결 중이면 건드리지 않는다).
+  function loadConfig() {
+    if (busy || [client, key].includes(document.activeElement)) return;
+    try {
+      client.value = localStorage.getItem("drive-public-client") || "";
+      key.value = localStorage.getItem("drive-public-picker-key") || "";
+    } catch { /* 입력한 설정으로 현재 창에서 연결할 수 있다. */ }
+    get("drive-setup").open = !client.value || !key.value;
+  }
+  loadConfig();
+
+  const clientPattern = /^(\d+)-[\w-]+\.apps\.googleusercontent\.com$/;
+  const keyPattern = /^[A-Za-z0-9_-]{20,100}$/;
+
+  // 설정을 이 브라우저에 저장하고, 메모 동기화(app.js)가 연결된 기기에 보내도록 알린다.
+  function saveConfig(id, apiKey) {
+    try {
+      const changed = localStorage.getItem("drive-public-client") !== id ||
+        localStorage.getItem("drive-public-picker-key") !== apiKey;
+      localStorage.setItem("drive-public-client", id);
+      localStorage.setItem("drive-public-picker-key", apiKey);
+      // 처음 저장하거나 값이 바뀌었을 때만 시각을 올려, 다른 기기와 비교할 때 최신 설정이 이기게 한다.
+      if (changed || !localStorage.getItem("drive-public-updated")) localStorage.setItem("drive-public-updated", String(Date.now()));
+      document.dispatchEvent(new CustomEvent("drive-config-saved"));
+      return true;
+    } catch {
+      return false; /* 현재 창에서는 입력한 값으로 계속 연결할 수 있다. */
+    }
+  }
+
+  get("drive-save").onclick = () => {
+    const id = client.value.trim();
+    const apiKey = key.value.trim();
+    if (!clientPattern.test(id)) {
+      status.textContent = "웹 클라이언트 ID는 ‘숫자-문자.apps.googleusercontent.com’ 형식이어야 합니다.";
+      client.focus();
+      return;
+    }
+    if (!keyPattern.test(apiKey)) {
+      status.textContent = "Picker API 키 형식을 확인하세요(영문·숫자·_·-, 20자 이상).";
+      key.focus();
+      return;
+    }
+    client.value = id;
+    key.value = apiKey;
+    status.textContent = saveConfig(id, apiKey)
+      ? "Google 앱 설정을 저장했습니다. 메모 동기화가 연결되어 있으면 다른 기기에도 보냅니다."
+      : "이 브라우저에 저장하지 못했습니다. 사이트 데이터 저장이 허용되어 있는지 확인하세요.";
+  };
+  document.addEventListener("drive-config-received", loadConfig);
+  window.addEventListener("storage", event => {
+    if (event.key === null || event.key.startsWith("drive-public-")) loadConfig();
+  });
 
   function clearSession() {
     session = null;
@@ -60,7 +109,7 @@
     get("drive-disconnect").disabled = busy || !session;
     connect.disabled = busy;
     upload.disabled = busy || !session;
-    client.disabled = key.disabled = busy;
+    client.disabled = key.disabled = get("drive-save").disabled = busy;
   }
 
   async function prepare() {
@@ -130,7 +179,7 @@
   });
   connect.onclick = async () => {
     const id = client.value.trim();
-    const project = /^(\d+)-[\w-]+\.apps\.googleusercontent\.com$/.exec(id)?.[1];
+    const project = clientPattern.exec(id)?.[1];
     if (!project || !key.value.trim()) {
       get("drive-setup").open = true;
       status.textContent = "Google 앱 설정에서 웹 클라이언트 ID와 브라우저용 Picker API 키를 입력하세요.";
@@ -157,10 +206,7 @@
       try {
         sessionStorage.setItem(sessionKey, JSON.stringify({ ...session, client: id, folder }));
       } catch { /* 현재 창에서만 연결 유지 */ }
-      try {
-        localStorage.setItem("drive-public-client", id);
-        localStorage.setItem("drive-public-picker-key", key.value.trim());
-      } catch { /* 현재 세션에서는 계속 사용할 수 있다. */ }
+      saveConfig(id, key.value.trim());
       get("drive-setup").open = false;
       status.textContent = "동기화 파일 폴더 연결됨 · 업로드할 파일을 선택하세요.";
     } catch (error) {
@@ -180,37 +226,95 @@
     }
     get("drive-file").click();
   };
-  get("drive-file").onchange = async event => {
-    const file = event.target.files[0];
-    event.target.value = "";
-    if (!file || busy || !session) return;
+  // 파일 하나를 지정한 폴더에 올린다. 실패하면 오류를 던진다.
+  async function uploadOne(file) {
+    const mime = file.type || "application/octet-stream";
+    const metadata = { name: file.name, parents: [folder], mimeType: mime };
+    const options = { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(metadata) };
+    const query = "supportsAllDrives=true&fields=id,parents";
+    let response;
+    if (!file.size) {
+      response = await driveRequest("https://www.googleapis.com/drive/v3/files?" + query, options);
+    } else {
+      options.headers["X-Upload-Content-Type"] = mime;
+      options.headers["X-Upload-Content-Length"] = String(file.size);
+      const start = await driveRequest("https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&" + query, options);
+      const location = start.headers.get("Location");
+      if (!location || new URL(location).origin !== "https://www.googleapis.com") throw new Error("Google 업로드 주소를 확인할 수 없습니다.");
+      response = await driveRequest(location, { method: "PUT", headers: { "Content-Type": mime }, body: file });
+    }
+    const saved = await response.json();
+    if (!saved.id || !saved.parents?.includes(folder)) throw new Error("저장 위치를 확인하지 못했습니다. 폴더를 열어 확인하세요.");
+  }
+
+  // 고르거나 끌어다 놓은 파일을 차례로 올린다. 실패한 파일에서 멈추고 앞의 파일은 그대로 둔다.
+  async function uploadFiles(files) {
+    if (!files.length || busy) return;
+    if (!session || Date.now() >= session.expires) {
+      clearSession();
+      controls();
+      status.textContent = "먼저 Google 계정 연결을 누르세요. 연결 후 파일을 올릴 수 있습니다.";
+      return;
+    }
     busy = true;
     controls();
-    status.textContent = file.name + " 업로드 중…";
+    let done = 0;
     try {
-      const mime = file.type || "application/octet-stream";
-      const metadata = { name: file.name, parents: [folder], mimeType: mime };
-      const options = { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(metadata) };
-      const query = "supportsAllDrives=true&fields=id,parents";
-      let response;
-      if (!file.size) {
-        response = await driveRequest("https://www.googleapis.com/drive/v3/files?" + query, options);
-      } else {
-        options.headers["X-Upload-Content-Type"] = mime;
-        options.headers["X-Upload-Content-Length"] = String(file.size);
-        const start = await driveRequest("https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&" + query, options);
-        const location = start.headers.get("Location");
-        if (!location || new URL(location).origin !== "https://www.googleapis.com") throw new Error("Google 업로드 주소를 확인할 수 없습니다.");
-        response = await driveRequest(location, { method: "PUT", headers: { "Content-Type": mime }, body: file });
+      for (const file of files) {
+        status.textContent = (files.length > 1 ? `(${done + 1}/${files.length}) ` : "") + file.name + " 업로드 중…";
+        await uploadOne(file);
+        done++;
       }
-      const saved = await response.json();
-      if (!saved.id || !saved.parents?.includes(folder)) throw new Error("저장 위치를 확인하지 못했습니다. 폴더를 열어 확인하세요.");
-      status.textContent = file.name + " · 동기화 파일 폴더에 저장했습니다.";
+      status.textContent = files.length > 1
+        ? files.length + "개 파일을 동기화 파일 폴더에 저장했습니다."
+        : files[0].name + " · 동기화 파일 폴더에 저장했습니다.";
     } catch (error) {
-      status.textContent = error.message + " 다시 전송하기 전에 폴더를 확인하세요.";
+      status.textContent = (done ? done + "개 저장 후 멈춤 · " : "") + error.message + " 다시 전송하기 전에 폴더를 확인하세요.";
     } finally {
       busy = false;
       controls();
     }
+  }
+
+  get("drive-file").onchange = event => {
+    const files = [...event.target.files];
+    event.target.value = "";
+    uploadFiles(files);
   };
+
+  // 오래 보관 영역에 파일을 끌어다 놓으면 폴더에 올린다.
+  const storage = get("drive-storage");
+  const hasFiles = event => [...(event.dataTransfer?.types || [])].includes("Files");
+  let dragDepth = 0;
+  // 놓을 자리를 조금 벗어나도 브라우저가 파일을 열며 앱 화면을 떠나지 않게 막는다.
+  for (const type of ["dragover", "drop"]) {
+    window.addEventListener(type, event => { if (hasFiles(event)) event.preventDefault(); });
+  }
+  storage.addEventListener("dragenter", event => {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    dragDepth++;
+    storage.classList.add("is-drop-target");
+  });
+  storage.addEventListener("dragover", event => {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = session && !busy ? "copy" : "none";
+  });
+  storage.addEventListener("dragleave", () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (!dragDepth) storage.classList.remove("is-drop-target");
+  });
+  storage.addEventListener("drop", event => {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    dragDepth = 0;
+    storage.classList.remove("is-drop-target");
+    uploadFiles([...event.dataTransfer.files]);
+  });
+
+  // ‘오래 보관’을 펼칠 때 Drive 폴더를 새 탭으로 연다(클릭 안에서 열어야 팝업 차단을 피한다).
+  get("long-term").querySelector("summary").addEventListener("click", () => {
+    if (!get("long-term").open) window.open(get("drive-folder-link").href, "_blank", "noopener");
+  });
 })();
