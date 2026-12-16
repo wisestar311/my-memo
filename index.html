@@ -71,6 +71,7 @@
         <button data-page="notes">메모</button>
         <button data-page="files">동기화 파일</button>
       </nav>
+      <button type="button" id="open-trash" class="btn btn-soft">휴지통</button>
       <details class="display-settings">
         <summary>화면 설정</summary>
         <div class="display-options">
@@ -123,6 +124,7 @@
           <div class="file-actions">
             <button id="drive-connect" class="btn btn-soft" type="button">Google 계정 연결</button>
             <button id="drive-upload" class="btn btn-primary" type="button" disabled>파일 업로드</button>
+            <button id="drive-disconnect" class="btn btn-soft" type="button" disabled>Drive 연결 해제</button>
             <input id="drive-file" type="file" hidden>
             <a href="https://drive.google.com/drive/folders/17tBq8kzFsCWL4ZpAmiAggqgQ4joZ9IrO" target="_blank" rel="noopener noreferrer">폴더 열기</a>
           </div>
@@ -190,6 +192,16 @@
   <!-- Standalone Widget Mode (?widget=<id> or ?widget=pinned) -->
   <div id="widget-shell" class="widget-shell hidden">
     <div id="widget-content" class="widget-content"></div>
+  </div>
+
+  <div id="trash-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="trash-title">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 id="trash-title">휴지통</h2>
+        <button class="icon-btn modal-close" data-close-modal="trash-modal" type="button" aria-label="닫기">&times;</button>
+      </div>
+      <div id="trash-list" class="modal-body"></div>
+    </div>
   </div>
 
   <!-- Sync Modal -->
@@ -282,7 +294,7 @@
             </div>
           </div>
         </details>
-        <p class="modal-version"></p>
+        <p><span class="modal-version"></span> · <a href="https://github.com/wisestar311/my-memo/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">버전 기록</a></p>
       </div>
     </div>
   </div>
@@ -362,7 +374,7 @@
             </div>
           </div>
         </details>
-        <p class="modal-version"></p>
+        <p><span class="modal-version"></span> · <a href="https://github.com/wisestar311/my-memo/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">버전 기록</a></p>
       </div>
     </div>
   </div>
