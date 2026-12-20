@@ -1,7 +1,7 @@
 "use strict";
 
 // 앱 버전. 새 버전을 배포할 때 sw.js 의 VERSION(→ CACHE_NAME)과 같은 값으로 함께 올린다.
-const APP_VERSION = "v24";
+const APP_VERSION = "v25";
 
 (() => {
   // ===== Constants =====
@@ -329,6 +329,27 @@ const APP_VERSION = "v24";
     } catch {
       // Ignore
     }
+  }
+
+  // ===== 마지막으로 릴레이를 끝까지 읽은 시각 =====
+  // hello 에 실어 보내면, 다른 기기는 그 뒤에 바뀐 메모만 답한다(전체 재전송으로 ntfy 요청 한도를 넘지 않게).
+  const SYNC_MARK_KEY = "mymemo_sync_mark_v1";
+  const SYNC_MARK_MARGIN_MS = 10 * 60 * 1000; // 기기 간 시계 차이 여유
+  const HELLO_MAX_AGE_MS = 10 * 60 * 1000;    // 릴레이에 몇 시간씩 남는 옛 hello 에는 답하지 않는다(기기 시계 차이 여유 포함)
+
+  function readSyncMark() {
+    try {
+      const mark = JSON.parse(localStorage.getItem(SYNC_MARK_KEY));
+      return mark && mark.key === normalizeSyncKey(settings.syncKey) ? Number(mark.at) || 0 : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  function writeSyncMark(at) {
+    try {
+      localStorage.setItem(SYNC_MARK_KEY, JSON.stringify({ key: normalizeSyncKey(settings.syncKey), at }));
+    } catch { /* 다음 연결 때 전체를 다시 받는다 */ }
   }
 
   function markNoteDirty(noteId) {
@@ -1073,7 +1094,9 @@ const APP_VERSION = "v24";
     }
 
     // 1. Poll recent cached messages from relay
-    await pollRelayMessages();
+    // (poll 이 기록을 갱신하므로, hello 에 실을 ‘지난번 동기화 시각’은 그 전에 읽어 둔다)
+    const previousMark = readSyncMark();
+    await pollRelayMessages(true);
 
     // 2. Open live SSE stream
     openRelayStream();
@@ -1089,7 +1112,8 @@ const APP_VERSION = "v24";
     enqueueRelayEnvelope({
       type: "hello",
       from: state.deviceId,
-      ts: Date.now()
+      ts: Date.now(),
+      since: previousMark ? previousMark - SYNC_MARK_MARGIN_MS : 0
     });
 
     // 5. 오프라인일 때 저장한 Google 앱 설정도 다시 연결되면 보낸다(받는 쪽이 최신 여부를 판단).
@@ -1143,13 +1167,15 @@ const APP_VERSION = "v24";
     }
   }
 
-  async function pollRelayMessages() {
+  async function pollRelayMessages(atStartup = false) {
     if (!syncCreds || !navigator.onLine) return;
     const relay = sanitizeRelayUrl(settings.relayUrl);
     const url = `${relay}/${syncCreds.topic}/json?poll=1&since=all`;
+    const startedAt = Date.now();
 
     try {
       const res = await fetch(url, { method: "GET", cache: "no-store" });
+      if (res.status === 429) throw relayLimitError(res);
       if (!res.ok) throw new Error("poll failed");
       const text = await res.text();
       const lines = text.split("\n").filter(Boolean);
@@ -1157,24 +1183,55 @@ const APP_VERSION = "v24";
         try {
           const obj = JSON.parse(line);
           if (obj && obj.event === "message" && obj.message) {
-            await handleIncomingRelayRaw(obj.message, obj.id);
+            await handleIncomingRelayRaw(obj.message, obj.id, atStartup);
           }
         } catch {
           // Ignore single malformed line
         }
       }
+      writeSyncMark(startedAt);
       ui.lastSyncAt = Date.now();
       setSyncStatus("connected");
-    } catch {
-      if (!navigator.onLine) {
-        setSyncStatus("offline");
-      } else {
-        setSyncStatus("error");
-      }
+    } catch (error) {
+      reportRelayFailure(error);
     }
   }
 
-  async function handleIncomingRelayRaw(rawMessage, relayMsgId) {
+  // ===== 릴레이 요청 한도(HTTP 429) =====
+  // ntfy.sh 는 인터넷 주소마다 요청 수와 하루 메시지 수를 제한한다. 같은 와이파이의 기기들은 한도를 함께 쓴다.
+  let relayRetryTimer = null;
+
+  function relayLimitError(res) {
+    const error = new Error("relay limit");
+    error.limited = true;
+    const wait = Number(res.headers.get("Retry-After"));
+    error.retryMs = Math.min(Math.max(Number.isFinite(wait) && wait > 0 ? wait * 1000 : 60000, 15000), 30 * 60 * 1000);
+    return error;
+  }
+
+  function reportRelayFailure(error) {
+    if (!navigator.onLine) {
+      setSyncStatus("offline");
+      return;
+    }
+    if (!error?.limited) {
+      setSyncStatus("error");
+      return;
+    }
+    const minutes = Math.ceil(error.retryMs / 60000);
+    setSyncStatus("error", `요청 한도 초과 · ${minutes}분 뒤 재시도`);
+    if (relayRetryTimer) return;
+    relayRetryTimer = setTimeout(() => {
+      relayRetryTimer = null;
+      if (!syncCreds || !navigator.onLine) return;
+      pollRelayMessages().finally(() => {
+        if (dirtyNoteIds.size > 0) flushDirtyNotes();
+        if (!eventSource || eventSource.readyState === EventSource.CLOSED) openRelayStream();
+      });
+    }, error.retryMs);
+  }
+
+  async function handleIncomingRelayRaw(rawMessage, relayMsgId, atStartup = false) {
     if (!syncCreds) return;
     if (relayMsgId && seenRelayIds.has(relayMsgId)) return;
     if (relayMsgId) {
@@ -1208,7 +1265,7 @@ const APP_VERSION = "v24";
       return;
     }
 
-    processSyncEnvelope(envelope);
+    processSyncEnvelope(envelope, atStartup);
   }
 
   function handleIncomingChunk(env) {
@@ -1246,7 +1303,7 @@ const APP_VERSION = "v24";
     }
   }
 
-  function processSyncEnvelope(env) {
+  function processSyncEnvelope(env, atStartup = false) {
     ui.lastSyncAt = Date.now();
 
     if (env.type === "note" && env.note) {
@@ -1258,13 +1315,21 @@ const APP_VERSION = "v24";
     } else if (env.type === "drive-config") {
       applyIncomingDriveConfig(env);
     } else if (env.type === "hello" && env.from) {
-      // Respond to online peer with our notes (throttled per peer to avoid storms)
+      // 방금 연결한 기기에만 답한다. 릴레이 캐시에 몇 시간씩 남는 옛 hello 에 답하면
+      // 앱을 열 때마다 모든 기기가 전체 메모를 다시 보내 요청 한도를 넘긴다.
+      // 앱을 열 때 처음 읽어 온 캐시 속 hello 는 지난 연결이다(그 기기가 지금 열려 있으면 우리 hello 에 답한다).
+      // 실행 중에는 seenRelayIds 가 이미 본 메시지를 걸러 주므로, 재연결 poll 에서 새로 보이는 hello 에는 답한다.
+      if (atStartup) return;
+      const sentAt = Number(env.ts) || 0;
+      if (Math.abs(Date.now() - sentAt) > HELLO_MAX_AGE_MS) return;
       const prev = lastPeerReplyAt.get(env.from) || 0;
       if (Date.now() - prev > 12000) {
         lastPeerReplyAt.set(env.from, Date.now());
-        const allNotes = Object.values(state.notes);
-        if (allNotes.length > 0) {
-          pushFullSnapshot();
+        // 상대가 마지막으로 동기화한 뒤에 바뀐 메모만 보낸다(since 가 없으면 전체).
+        const since = Number(env.since) || 0;
+        const changed = Object.values(state.notes).filter(n => !since || (n.updatedAt || 0) > since);
+        if (changed.length > 0) {
+          pushFullSnapshot(changed);
         } else {
           pushDriveConfig();
         }
@@ -1318,13 +1383,13 @@ const APP_VERSION = "v24";
     }
   }
 
-  async function pushFullSnapshot() {
+  async function pushFullSnapshot(subset = null) {
     if (!syncCreds || !navigator.onLine) {
       if (settings.syncKey && !navigator.onLine) setSyncStatus("offline");
       return false;
     }
     setSyncStatus("syncing");
-    const allNotes = JSON.parse(JSON.stringify(Object.values(state.notes)));
+    const allNotes = JSON.parse(JSON.stringify(subset || Object.values(state.notes)));
 
     // 받는 쪽은 chunk 80개(약 84KB)를 넘는 메시지를 버리므로, 메모가 많아도 전달되도록
     // 휴지통의 내용까지 포함해 스냅샷을 여러 묶음으로 나눈다.
@@ -1434,6 +1499,7 @@ const APP_VERSION = "v24";
       if (rawBytes.length <= 1800) {
         const cipher = await encryptPayload(syncCreds.aesKey, rawJson);
         const res = await fetch(postUrl, { method: "POST", body: cipher });
+        if (res.status === 429) throw relayLimitError(res);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return true;
       }
@@ -1455,18 +1521,15 @@ const APP_VERSION = "v24";
         };
         const cipher = await encryptPayload(syncCreds.aesKey, JSON.stringify(chunkEnv));
         const res = await fetch(postUrl, { method: "POST", body: cipher });
+        if (res.status === 429) throw relayLimitError(res);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         if (idx + 1 < total) {
           await new Promise((r) => setTimeout(r, 140));
         }
       }
       return true;
-    } catch {
-      if (!navigator.onLine) {
-        setSyncStatus("offline");
-      } else {
-        setSyncStatus("error");
-      }
+    } catch (error) {
+      reportRelayFailure(error);
       return false;
     }
   }
