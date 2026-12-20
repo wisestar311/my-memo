@@ -1,7 +1,7 @@
 "use strict";
 
 // 앱 버전. 새 버전을 배포할 때 sw.js 의 VERSION(→ CACHE_NAME)과 같은 값으로 함께 올린다.
-const APP_VERSION = "v26";
+const APP_VERSION = "v27";
 
 (() => {
   // ===== Constants =====
@@ -1120,6 +1120,8 @@ const APP_VERSION = "v26";
     pushDriveConfig();
   }
 
+  let sseFailures = 0;
+
   function openRelayStream() {
     if (!syncCreds) return;
     closeEventSource();
@@ -1132,6 +1134,7 @@ const APP_VERSION = "v26";
       eventSource = es;
 
       es.onopen = () => {
+        sseFailures = 0;
         ui.lastSyncAt = Date.now();
         setSyncStatus("connected");
         if (dirtyNoteIds.size > 0) flushDirtyNotes();
@@ -1158,12 +1161,15 @@ const APP_VERSION = "v26";
         // 요청 한도에 걸린 동안에는 4초마다 다시 붙지 않는다(그 요청이 한도를 계속 소진한다).
         // 한도 재시도 타이머가 끝나면 poll 뒤 실시간 연결을 다시 연다.
         if (relayRetryTimer) return;
-        setSyncStatus("error", "재연결 중...");
+        // 연결이 계속 안 되면(서버가 이 인터넷 주소를 잠시 막은 경우 등) 4초 → 8초 … 최대 5분 간격으로 늦춘다.
+        const delay = Math.min(4000 * 2 ** sseFailures, 5 * 60 * 1000);
+        sseFailures++;
+        setSyncStatus("error", delay >= 60000 ? `연결 안 됨 · ${Math.round(delay / 60000)}분 뒤 재시도` : "재연결 중...");
         reconnectTimer = setTimeout(() => {
           if (syncCreds && navigator.onLine) {
             pollRelayMessages().finally(() => openRelayStream());
           }
-        }, 4000);
+        }, delay);
       };
     } catch {
       setSyncStatus("error");
@@ -1219,7 +1225,9 @@ const APP_VERSION = "v26";
       ? "인터넷에 연결되어 있지 않습니다."
       : error?.limited
         ? `동기화 서버(ntfy.sh)의 요청 한도를 넘었습니다. ${Math.ceil(error.retryMs / 60000)}분 뒤 자동으로 다시 시도합니다.`
-        : `동기화 서버에 연결할 수 없습니다.${error?.message?.startsWith("HTTP") ? ` (${error.message})` : ""}`;
+        : error?.message?.startsWith("HTTP")
+          ? `동기화 서버가 요청을 거절했습니다. (${error.message})`
+          : "동기화 서버(ntfy.sh)에서 응답이 없습니다. 같은 와이파이의 다른 기기도 안 되면, 서버가 요청이 많았던 이 인터넷 주소를 잠시(1~4시간) 막은 것일 수 있습니다. 휴대폰 데이터(LTE)로 바꿔 확인해 보세요.";
     if (!navigator.onLine) {
       setSyncStatus("offline");
       return;
