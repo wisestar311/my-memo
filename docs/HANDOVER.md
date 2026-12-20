@@ -4,18 +4,18 @@
 >
 > 작업할 때마다: ① 열린 일 표의 상태를 고치고, ② 해결된 항목은 ‘해결된 일’로 옮기고, ③ 변경 이력 맨 위에 새 버전 섹션을 추가하고, ④ 앱 버전이 바뀌면 [버전 기록](../CHANGELOG.md)에도 사용자 관점으로 적는다.
 
-## 현재 상태 (v24, 2026-12-16 기준)
+## 현재 상태 (v25, 2026-12-20 기준)
 
 | 항목 | 내용 |
 |---|---|
 | 형태 | GitHub Pages에 그대로 올리는 정적 웹앱. 빌드 도구·npm·외부 CDN 없음. 경로는 모두 상대 경로 |
 | 주소 | https://wisestar311.github.io/my-memo/ |
 | 파일 | `index.html`(세 탭·위젯·모달) · `style.css`(테마 변수·포스트잇·반응형. 맨 끝 ‘v23 화면 디자인’ 절이 현재 화면 구성을 정한다) · `app.js`(즉시 실행 함수 하나에 저장→테마·설정→메모 CRUD→ntfy E2EE 동기화→스냅샷→렌더링·탭→체크리스트→위젯·PiP→이벤트→서비스 워커·버전 확인→`init`) · `drive-upload.js`(Google Drive 업로드) · `sw.js`(앱 셸 캐시) · `manifest.json` |
-| 버전 | `app.js`의 `APP_VERSION`과 `sw.js`의 `VERSION`을 항상 같이 올린다. 현재 둘 다 `v24` |
-| 브라우저 저장 키 | `mymemo_data_v1`(메모·체크리스트·휴지통), `mymemo_settings_v1`(기기별 설정), `mymemo_dirty_v1`(동기화 전송 대기열), `mymemo_body_height_v1:<메모ID>`(본문 높이, 동기화 제외), `mymemo_pinned_widget`, `mymemo_sw_reload_at`(sessionStorage), `drive-public-client`·`drive-public-picker-key`·`drive-public-updated`(Google 앱 설정과 저장 시각, 기기 간 동기화됨). Drive 세션은 탭의 sessionStorage에 만료 시각과 함께 보관 |
-| 외부 서비스 | ① ntfy 릴레이(기본 `https://ntfy.sh`): 메모 동기화와 빠른 보내기. 무료 한도 파일당 약 2MB, 3시간 보관 ② Google Identity(`accounts.google.com/gsi/client`)와 Drive API: 오래 보관 → Google Drive 업로드, `drive.file` 범위 (별도 API 저장소는 v23에서 삭제) |
+| 버전 | `app.js`의 `APP_VERSION`과 `sw.js`의 `VERSION`을 항상 같이 올린다. 현재 둘 다 `v25` |
+| 브라우저 저장 키 | `mymemo_data_v1`(메모·체크리스트·휴지통), `mymemo_settings_v1`(기기별 설정), `mymemo_dirty_v1`(동기화 전송 대기열), `mymemo_body_height_v1:<메모ID>`(본문 높이, 동기화 제외), `mymemo_sync_mark_v1`(동기화 코드별로 릴레이를 마지막으로 끝까지 읽은 시각, v25), `mymemo_pinned_widget`, `mymemo_sw_reload_at`(sessionStorage), `drive-public-client`·`drive-public-picker-key`·`drive-public-updated`(Google 앱 설정과 저장 시각, 기기 간 동기화됨). Drive 세션은 탭의 sessionStorage에 만료 시각과 함께 보관 |
+| 외부 서비스 | ① ntfy 릴레이(기본 `https://ntfy.sh`): 메모 동기화와 빠른 보내기. 무료 한도 파일당 약 2MB, 3시간 보관. 인터넷 주소(IP)마다 요청 수·하루 메시지 수 제한이 있어 같은 와이파이의 기기들이 한도를 함께 쓴다. 넘으면 HTTP 429 ② Google Identity(`accounts.google.com/gsi/client`)와 Drive API: 오래 보관 → Google Drive 업로드, `drive.file` 범위 (별도 API 저장소는 v23에서 삭제) |
 | 사용법 문서 | `README.md`(전체), `docs/USER_GUIDE.md`(요약) |
-| 배포 | v23까지 main 머지·Pages 배포 완료(PR #25, 2026-12-16, Pages 작업 성공). v24는 브랜치 `claude/drive-settings-sync` → main 머지 대상 |
+| 배포 | v24까지 main 머지·Pages 배포 완료(PR #25·#26, 2026-12-16). v25는 브랜치 `claude/sync-fix` → main 머지 |
 
 ### 보안에 관한 판단
 
@@ -33,7 +33,8 @@
 | 5 | 저장 공간 부족 시 경고가 실제로 뜨는지 | v16 | 실기기 검증 | 미확인 |
 | 6 | 접힌 묶음이 있는 목록에서 끌어 옮기기, 위젯 체크리스트가 스크롤된 상태에서 끌 때 위치 오차 | v12 | 실기기 검증 | 미확인 |
 | 7 | 설치형 앱에서 상단 ‘📌 위젯으로’ 버튼이 다시 보이는지(v22에서 CSS 숨김 해제) | v22 | 실기기 검증 | 미확인 |
-| 8 | v24 배포 후 Pages 반영 버전 확인 | v24 | 배포 | 대기 |
+| 8 | v25 배포 후 Pages 반영 버전 확인, 모든 기기를 v25로 새로고침(옛 버전 기기가 하나라도 남으면 열 때마다 전체 재전송이 계속된다) | v25 | 배포 | 대기 |
+| 11 | 실제 ntfy.sh에서 ‘동기화 재시도’가 사라지는지, 429일 때 ‘요청 한도 초과 · N분 뒤 재시도’ 표시와 자동 재시도 확인. ntfy.sh 익명 한도의 정확한 현재 값은 미확인 | v25 | 실기기 검증 | 미확인 |
 | 10 | 실제 Google 계정으로: 설정 저장 → 다른 기기에 자동 입력 → 연결, 끌어다 놓기로 여러 파일 업로드, 오래 보관을 펼칠 때 폴더 새 탭(설치형 앱·iOS에서 앱을 떠나는지) | v24 | 실기기 검증 | 미확인 |
 | 9 | v23 새 디자인을 iPhone·iPad Safari에서 확인: 테이프 위치, 본문 공책 줄과 글줄 정렬, 체크리스트 선택 제목, 360px 이하 탭 줄. `color-mix`·`:has`·개별 `rotate`/`translate` 속성은 Safari 16.2 이상 필요 | v23 | 실기기 검증 | 미확인 |
 
@@ -54,6 +55,7 @@
 | 항목 | 출처 | 해결 | 근거 |
 |---|---|---|---|
 | `node --check`를 실행하지 못함 | v17 | 2026-12-16 | `app.js`·`sw.js`·`drive-upload.js` 문법 검사 통과 |
+| 메모 동기화가 ‘동기화 재시도’에 머묾(사용자 보고, 2026-12-20) | 사용자 | v25에서 수정 | 앱을 열 때마다 릴레이 캐시의 옛 hello에 모든 기기가 휴지통 포함 전체 스냅샷으로 답해 ntfy.sh 요청 한도(429)를 넘김. 3기기·메모 30개 모의 측정에서 다시 열 때 POST 161 → 1 |
 | 연결 뒤 동기화 코드를 바꾸면 파일 연결을 다시 해야 함 | 2026-12-14 검토 | v16 이후 코드에서 해결됨 | `app.js`에서 `fileRoom !== settings.syncKey`이면 파일 연결을 자동으로 끊는다 |
 | 쓰이지 않는 `attachment-cloud.js`(app.js와 중복, index.html·sw.js에서 불러오지 않음) | v14 | v22에서 삭제 | 문서는 "삭제됨"이라 했으나 저장소에 남아 있었음 |
 | `attachment-server/README.md`가 앱에 없는 ‘연결 코드 만들기’ 버튼을 안내 | v14 | v22에서 수정, v23에서 서버째 삭제 | 아래 행 참고 |
@@ -62,6 +64,15 @@
 | 위젯 안내 모달을 본 화면에서 열 수 없음(`#widget-guide-btn`·`#back-to-widget-btn`을 CSS가 항상 숨김) | 2026-12-14 검토 | v22에서 수정 | 안내는 **화면 설정 → ⧉ 위젯·앱 설치 안내**로 이동(상단에 두면 375px 화면에서 상단 줄이 한 줄 늘어남). ‘위젯으로’ 버튼은 설치형 앱에서만 보이도록 기존 JS 규칙을 되살림 |
 
 ## 변경 이력 (최신순)
+
+### v25 · 메모 동기화 요청 폭주 수정 (2026-12-20)
+
+- **원인**: 연결할 때 보내는 `hello`가 ntfy 캐시에 몇 시간 남고, `seenRelayIds`는 메모리에만 있어 새로고침마다 비워진다. 그래서 앱을 열 때마다 캐시의 옛 hello를 모두 다시 읽고, 모든 기기가 각각 휴지통까지 포함한 전체 스냅샷(메모 30개·약 50KB면 조각 약 48개)으로 답했다. 같은 IP의 요청 한도를 넘겨 429가 났고, 앱은 이를 ‘동기화 재시도’로만 보여 줬다.
+- 앱을 열 때 처음 읽는 poll(`pollRelayMessages(true)`)에 들어 있는 hello에는 답하지 않는다(지난 연결이며, 그 기기가 지금 열려 있으면 우리 hello에 답한다). 실행 중 재연결 poll에서 새로 보이는 hello에는 답한다(이미 본 메시지는 `seenRelayIds`가 거른다). 실시간으로 받은 hello도 `ts`가 10분을 넘으면 무시한다(`HELLO_MAX_AGE_MS`, 시계 차이 여유). 기존 기기별 12초 제한은 유지.
+- `hello`에 `since`(그 기기가 릴레이를 마지막으로 끝까지 읽은 시각 − 10분)를 싣고, 받는 쪽은 그 뒤 `updatedAt`이 바뀐 메모만 `pushFullSnapshot(subset)`으로 보낸다. `since`가 0(첫 연결·동기화 코드 변경)이면 전체. 받는 쪽 병합(`mergeNotesList`)은 메모 단위라 일부만 받아도 안전하다. 바뀐 메모가 없으면 Google 앱 설정만 보낸다.
+- 읽은 시각은 `mymemo_sync_mark_v1`에 동기화 코드와 함께 저장. poll이 성공할 때 갱신하므로 hello에 실을 값은 poll 전에 읽는다.
+- 릴레이 429: poll·POST 모두 `relayLimitError`로 구분해 ‘요청 한도 초과 · N분 뒤 재시도’를 표시하고, `Retry-After`(없으면 60초, 15초~30분)가 지나면 한 번 poll → 대기 중 메모 전송 → 실시간 연결을 다시 연다.
+- 검증(Playwright, 릴레이 모의): 세 기기·메모 30개에서 2.5분 뒤 다시 열 때 relay POST v24 161건 → v25 1건, 편집 전달 정상. 캐시가 비워진 뒤 다시 연 기기가 그사이 바뀐 메모를 받음. 429 동안 수정한 내용이 한도가 풀린 뒤 다른 기기에 전달됨. 기존 회귀(탭·모달·휴지통·메모 동기화·Google 설정 동기화·끌어다 놓기) 통과. 실제 ntfy.sh는 이 환경에서 접속 불가라 미확인.
 
 ### v24 · 파일 동기화 탭, Google 앱 설정 동기화, 끌어다 놓기 (2026-12-16)
 
