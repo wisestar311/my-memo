@@ -1,7 +1,7 @@
 "use strict";
 
 // 앱 버전. 새 버전을 배포할 때 sw.js 의 VERSION(→ CACHE_NAME)과 같은 값으로 함께 올린다.
-const APP_VERSION = "v25";
+const APP_VERSION = "v26";
 
 (() => {
   // ===== Constants =====
@@ -1154,8 +1154,11 @@ const APP_VERSION = "v25";
           setSyncStatus("offline");
           return;
         }
-        setSyncStatus("error", "재연결 중...");
         closeEventSource();
+        // 요청 한도에 걸린 동안에는 4초마다 다시 붙지 않는다(그 요청이 한도를 계속 소진한다).
+        // 한도 재시도 타이머가 끝나면 poll 뒤 실시간 연결을 다시 연다.
+        if (relayRetryTimer) return;
+        setSyncStatus("error", "재연결 중...");
         reconnectTimer = setTimeout(() => {
           if (syncCreds && navigator.onLine) {
             pollRelayMessages().finally(() => openRelayStream());
@@ -1176,7 +1179,7 @@ const APP_VERSION = "v25";
     try {
       const res = await fetch(url, { method: "GET", cache: "no-store" });
       if (res.status === 429) throw relayLimitError(res);
-      if (!res.ok) throw new Error("poll failed");
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const text = await res.text();
       const lines = text.split("\n").filter(Boolean);
       for (const line of lines) {
@@ -1209,7 +1212,14 @@ const APP_VERSION = "v25";
     return error;
   }
 
+  let lastRelayFailure = "";
+
   function reportRelayFailure(error) {
+    lastRelayFailure = !navigator.onLine
+      ? "인터넷에 연결되어 있지 않습니다."
+      : error?.limited
+        ? `동기화 서버(ntfy.sh)의 요청 한도를 넘었습니다. ${Math.ceil(error.retryMs / 60000)}분 뒤 자동으로 다시 시도합니다.`
+        : `동기화 서버에 연결할 수 없습니다.${error?.message?.startsWith("HTTP") ? ` (${error.message})` : ""}`;
     if (!navigator.onLine) {
       setSyncStatus("offline");
       return;
@@ -1291,12 +1301,11 @@ const APP_VERSION = "v25";
     if (entry.received === entry.total) {
       chunkBuffers.delete(mid);
       try {
-        const fullB64 = entry.parts.join("");
-        const jsonStr = new TextDecoder().decode(base64UrlToBytes(fullB64));
-        const inner = JSON.parse(jsonStr);
-        if (inner && inner.from !== state.deviceId) {
-          processSyncEnvelope(inner);
-        }
+        const bytes = base64UrlToBytes(entry.parts.join(""));
+        (env.z ? gunzipBytes(bytes) : Promise.resolve(bytes)).then((plain) => {
+          const inner = JSON.parse(new TextDecoder().decode(plain));
+          if (inner && inner.from !== state.deviceId) processSyncEnvelope(inner);
+        }).catch(() => { /* 깨진 조각 묶음은 무시 */ });
       } catch {
         // Ignore broken reassembly
       }
@@ -1487,6 +1496,21 @@ const APP_VERSION = "v25";
     return task;
   }
 
+  async function gzipBytes(bytes) {
+    if (!("CompressionStream" in window) || !("DecompressionStream" in window)) return null;
+    try {
+      const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream("gzip"));
+      return new Uint8Array(await new Response(stream).arrayBuffer());
+    } catch {
+      return null;
+    }
+  }
+
+  async function gunzipBytes(bytes) {
+    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+  }
+
   async function sendRelayEnvelope(envelope) {
     if (!syncCreds || !navigator.onLine) return false;
     const relay = sanitizeRelayUrl(settings.relayUrl);
@@ -1504,8 +1528,9 @@ const APP_VERSION = "v25";
         return true;
       }
 
-      // Split into encrypted chunks
-      const b64 = bytesToBase64Url(rawBytes);
+      // 큰 메시지는 gzip 으로 줄여 조각 수(= ntfy 하루 메시지 수)를 줄인다. 받는 쪽은 z 표시로 구분한다.
+      const packed = await gzipBytes(rawBytes);
+      const b64 = bytesToBase64Url(packed || rawBytes);
       const chunkSize = 1400;
       const total = Math.ceil(b64.length / chunkSize);
       const mid = randomId("m");
@@ -1517,6 +1542,7 @@ const APP_VERSION = "v25";
           mid,
           idx,
           total,
+          ...(packed ? { z: 1 } : {}),
           data: b64.slice(idx * chunkSize, (idx + 1) * chunkSize)
         };
         const cipher = await encryptPayload(syncCreds.aesKey, JSON.stringify(chunkEnv));
@@ -4015,10 +4041,21 @@ const APP_VERSION = "v25";
         await refreshSyncConnection();
         return;
       }
+      // 전체 재전송은 메시지 수십 개를 써서 ntfy 하루 한도를 빨리 소진한다.
+      // 받기 → 보내지 못한 메모 보내기 → 다른 기기에 ‘그 뒤 바뀐 것’ 요청 순으로 맞춘다.
       setSyncStatus("syncing");
+      lastRelayFailure = "";
+      const previousMark = readSyncMark();
       await pollRelayMessages();
-      const ok = await pushFullSnapshot();
-      showToast(ok ? "모든 기기와 동기화를 완료했습니다." : "동기화 서버에 연결할 수 없습니다.");
+      await flushDirtyNotes();
+      const ok = !lastRelayFailure && await enqueueRelayEnvelope({
+        type: "hello",
+        from: state.deviceId,
+        ts: Date.now(),
+        since: previousMark ? previousMark - SYNC_MARK_MARGIN_MS : 0
+      });
+      if (ok) setSyncStatus("connected");
+      showToast(ok ? "동기화를 요청했습니다. 다른 기기가 열려 있으면 바뀐 메모가 곧 들어옵니다." : (lastRelayFailure || "동기화 서버에 연결할 수 없습니다."));
     });
 
     document.getElementById("disconnect-sync-btn").addEventListener("click", () => {
