@@ -1,7 +1,7 @@
 "use strict";
 
 // 앱 버전. 새 버전을 배포할 때 sw.js 의 VERSION(→ CACHE_NAME)과 같은 값으로 함께 올린다.
-const APP_VERSION = "v33";
+const APP_VERSION = "v34";
 
 (() => {
   // ===== Constants =====
@@ -1271,6 +1271,14 @@ const APP_VERSION = "v33";
     } catch (error) {
       results.push(`페이지처럼 열어 보내기 ${error.message === "보낸 메시지가 서버에 도착하지 않았습니다" ? "도착 안 함" : `실패(${describeError(error)})`}`);
     }
+    // 사람이 브라우저로 확인할 수 있도록 고정된 시험 채널에도 네 방식으로 한 번씩 보낸다(내용은 방식 이름과 시각뿐).
+    const testTopic = `${relay}/mymemo_test_0002`;
+    const stamp = new Date().toTimeString().slice(0, 8).replace(/:/g, "");
+    await fetch(testTopic, { method: "POST", body: `app-post-${stamp}`, referrerPolicy: "no-referrer" }).catch(() => {});
+    await fetch(`${testTopic}/publish?message=app-get-${stamp}`, { cache: "no-store", referrerPolicy: "no-referrer" }).catch(() => {});
+    await fetch(`${testTopic}/publish?message=app-nocors-${stamp}`, { mode: "no-cors", cache: "no-store", referrerPolicy: "no-referrer" }).catch(() => {});
+    await publishViaFrame(testTopic, `app-frame-${stamp}`, false).catch(() => {});
+    results.push(`시험 채널 표시 ${stamp}`);
     results.push(`현재 보내기 방식 ${publishMode}`);
     return `동기화 진단: ${results.join(" · ")} · 마지막 오류: ${describeError(lastRelayError)}`;
   }
@@ -1583,8 +1591,9 @@ const APP_VERSION = "v33";
   let publishMode = "post"; // "post" | "get" | "nocors"
 
   async function messageArrived(topicUrl, body, sentAtSec) {
-    for (let attempt = 0; attempt < 3; attempt++) {
-      await new Promise((r) => setTimeout(r, 700 * (attempt + 1)));
+    // 서버가 여러 대로 나뉘어 있으면 보낸 메시지가 받기에 늦게 보일 수 있어 약 15초까지 기다린다.
+    for (let attempt = 0; attempt < 5; attempt++) {
+      await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
       try {
         const res = await fetch(`${topicUrl}/json?poll=1&since=${sentAtSec - 5}`, { cache: "no-store", referrerPolicy: "no-referrer" });
         const text = await res.text();
@@ -4211,7 +4220,8 @@ const APP_VERSION = "v33";
       if (ok) {
         showToast("동기화를 요청했습니다. 다른 기기가 열려 있으면 바뀐 메모가 곧 들어옵니다.");
       } else if (lastRelayError && !lastRelayError.limited && navigator.onLine && !String(lastRelayError.message).startsWith("HTTP")) {
-        showToast(await diagnoseRelay(), { duration: 30000 });
+        showToast("보내기가 실패해 원인을 확인하는 중입니다. 30초쯤 걸립니다…", { duration: 6000 });
+        showToast(await diagnoseRelay(), { duration: 60000 });
       } else {
         showToast(lastRelayFailure || "동기화 서버에 연결할 수 없습니다.", { duration: 8000 });
       }
