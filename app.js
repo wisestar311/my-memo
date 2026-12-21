@@ -1,7 +1,7 @@
 "use strict";
 
 // 앱 버전. 새 버전을 배포할 때 sw.js 의 VERSION(→ CACHE_NAME)과 같은 값으로 함께 올린다.
-const APP_VERSION = "v31";
+const APP_VERSION = "v32";
 
 (() => {
   // ===== Constants =====
@@ -1186,7 +1186,7 @@ const APP_VERSION = "v31";
     const startedAt = Date.now();
 
     try {
-      const res = await fetch(url, { method: "GET", cache: "no-store" });
+      const res = await fetch(url, { method: "GET", cache: "no-store", referrerPolicy: "no-referrer" });
       if (res.status === 429) throw relayLimitError(res);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const text = await res.text();
@@ -1234,7 +1234,7 @@ const APP_VERSION = "v31";
     const timer = setTimeout(() => controller.abort(), 15000);
     const started = Date.now();
     try {
-      const res = await fetch(url, { cache: "no-store", ...options, signal: controller.signal });
+      const res = await fetch(url, { cache: "no-store", referrerPolicy: "no-referrer", ...options, signal: controller.signal });
       const body = await res.text();
       return { ok: res.ok, text: `${label} ${res.status}(${Math.round(body.length / 1024)}KB, ${((Date.now() - started) / 1000).toFixed(1)}초)` };
     } catch (error) {
@@ -1573,13 +1573,14 @@ const APP_VERSION = "v31";
   // 순서: POST → GET /<주제>/publish?message=… → 응답을 읽지 않는 no-cors GET.
   // no-cors 는 결과를 알 수 없으므로, 처음 쓸 때 받기(poll)로 그 메시지가 실제로 도착했는지 확인한 뒤에만 계속 쓴다.
   // 메시지는 이미 base64url 암호문이고 4096바이트보다 작다.
+  // 동기화 요청에는 어느 페이지에서 왔는지(Referer)를 붙이지 않는다. 주소창 보내기는 되는데 앱 보내기만 막히는 환경 대응이자 개인정보 보호.
   let publishMode = "post"; // "post" | "get" | "nocors"
 
   async function messageArrived(topicUrl, body, sentAtSec) {
     for (let attempt = 0; attempt < 3; attempt++) {
       await new Promise((r) => setTimeout(r, 700 * (attempt + 1)));
       try {
-        const res = await fetch(`${topicUrl}/json?poll=1&since=${sentAtSec - 5}`, { cache: "no-store" });
+        const res = await fetch(`${topicUrl}/json?poll=1&since=${sentAtSec - 5}`, { cache: "no-store", referrerPolicy: "no-referrer" });
         const text = await res.text();
         if (text.split("\n").some((line) => { try { return JSON.parse(line).message === body; } catch { return false; } })) return true;
       } catch { /* 다음 시도 */ }
@@ -1589,7 +1590,7 @@ const APP_VERSION = "v31";
 
   async function publishNoCors(postUrl, body, verify) {
     const sentAtSec = Math.floor(Date.now() / 1000);
-    await fetch(`${postUrl}/publish?message=${encodeURIComponent(body)}`, { method: "GET", mode: "no-cors", cache: "no-store" });
+    await fetch(`${postUrl}/publish?message=${encodeURIComponent(body)}`, { method: "GET", mode: "no-cors", cache: "no-store", referrerPolicy: "no-referrer" });
     if (verify && !(await messageArrived(postUrl, body, sentAtSec))) {
       throw new Error("보낸 메시지가 서버에 도착하지 않았습니다");
     }
@@ -1597,13 +1598,13 @@ const APP_VERSION = "v31";
   }
 
   async function publishToRelay(postUrl, body) {
-    const viaGet = () => fetch(`${postUrl}/publish?message=${encodeURIComponent(body)}`, { method: "GET", cache: "no-store" });
+    const viaGet = () => fetch(`${postUrl}/publish?message=${encodeURIComponent(body)}`, { method: "GET", cache: "no-store", referrerPolicy: "no-referrer" });
     if (publishMode === "nocors") return publishNoCors(postUrl, body, false);
     if (publishMode === "get") {
       try { return await viaGet(); } catch (error) { if (!navigator.onLine) throw error; }
     } else {
       try {
-        return await fetch(postUrl, { method: "POST", body });
+        return await fetch(postUrl, { method: "POST", body, referrerPolicy: "no-referrer" });
       } catch (error) {
         if (!navigator.onLine) throw error;
       }
@@ -1985,7 +1986,7 @@ const APP_VERSION = "v31";
   }
 
   async function quickFetch(url, options) {
-    const res = await fetch(url, { cache: "no-store", credentials: "omit", ...options });
+    const res = await fetch(url, { cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer", ...options });
     if (res.status === 413) throw new QuickLimitError();
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return res;
