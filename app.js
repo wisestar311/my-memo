@@ -1,7 +1,7 @@
 "use strict";
 
 // 앱 버전. 새 버전을 배포할 때 sw.js 의 VERSION(→ CACHE_NAME)과 같은 값으로 함께 올린다.
-const APP_VERSION = "v27";
+const APP_VERSION = "v28";
 
 (() => {
   // ===== Constants =====
@@ -1219,8 +1219,30 @@ const APP_VERSION = "v27";
   }
 
   let lastRelayFailure = "";
+  let lastRelayError = null;
+
+  function describeError(error) {
+    return error ? `${error.name || "Error"}: ${error.message || ""}`.trim() : "알 수 없음";
+  }
+
+  // ‘지금 동기화’가 응답 없이 실패했을 때: 서버 자체에 닿는지(/v1/health)부터 확인해 원인을 나눈다.
+  async function diagnoseRelay() {
+    const relay = sanitizeRelayUrl(settings.relayUrl);
+    const host = (() => { try { return new URL(relay).host; } catch { return relay; } })();
+    const detail = describeError(lastRelayError);
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8000);
+      const res = await fetch(`${relay}/v1/health`, { cache: "no-store", signal: controller.signal });
+      clearTimeout(timer);
+      return `${host} 서버는 응답합니다(HTTP ${res.status}). 앱의 동기화 요청만 실패했습니다. 오류: ${detail}`;
+    } catch (probeError) {
+      return `이 기기에서 ${host}에 접속할 수 없습니다. 와이파이와 휴대폰 데이터 모두 안 되면 서버 장애이거나 통신망에서 막힌 것입니다. 브라우저 주소창에 ${relay}/v1/health 를 열어 확인해 주세요. 오류: ${describeError(probeError)}`;
+    }
+  }
 
   function reportRelayFailure(error) {
+    lastRelayError = error || null;
     lastRelayFailure = !navigator.onLine
       ? "인터넷에 연결되어 있지 않습니다."
       : error?.limited
@@ -4053,6 +4075,7 @@ const APP_VERSION = "v27";
       // 받기 → 보내지 못한 메모 보내기 → 다른 기기에 ‘그 뒤 바뀐 것’ 요청 순으로 맞춘다.
       setSyncStatus("syncing");
       lastRelayFailure = "";
+      lastRelayError = null;
       const previousMark = readSyncMark();
       await pollRelayMessages();
       await flushDirtyNotes();
@@ -4063,7 +4086,13 @@ const APP_VERSION = "v27";
         since: previousMark ? previousMark - SYNC_MARK_MARGIN_MS : 0
       });
       if (ok) setSyncStatus("connected");
-      showToast(ok ? "동기화를 요청했습니다. 다른 기기가 열려 있으면 바뀐 메모가 곧 들어옵니다." : (lastRelayFailure || "동기화 서버에 연결할 수 없습니다."));
+      if (ok) {
+        showToast("동기화를 요청했습니다. 다른 기기가 열려 있으면 바뀐 메모가 곧 들어옵니다.");
+      } else if (lastRelayError && !lastRelayError.limited && navigator.onLine && !String(lastRelayError.message).startsWith("HTTP")) {
+        showToast(await diagnoseRelay(), { duration: 15000 });
+      } else {
+        showToast(lastRelayFailure || "동기화 서버에 연결할 수 없습니다.", { duration: 8000 });
+      }
     });
 
     document.getElementById("disconnect-sync-btn").addEventListener("click", () => {
