@@ -1,7 +1,7 @@
 "use strict";
 
 // 앱 버전. 새 버전을 배포할 때 sw.js 의 VERSION(→ CACHE_NAME)과 같은 값으로 함께 올린다.
-const APP_VERSION = "v28";
+const APP_VERSION = "v29";
 
 (() => {
   // ===== Constants =====
@@ -1179,7 +1179,10 @@ const APP_VERSION = "v28";
   async function pollRelayMessages(atStartup = false) {
     if (!syncCreds || !navigator.onLine) return;
     const relay = sanitizeRelayUrl(settings.relayUrl);
-    const url = `${relay}/${syncCreds.topic}/json?poll=1&since=all`;
+    // 지난번에 끝까지 읽었으면 그 뒤(여유 10분)만 받는다. 캐시에 쌓인 큰 조각들을 매번 다 받지 않도록.
+    const mark = readSyncMark();
+    const since = mark ? Math.floor((mark - SYNC_MARK_MARGIN_MS) / 1000) : "all";
+    const url = `${relay}/${syncCreds.topic}/json?poll=1&since=${since}`;
     const startedAt = Date.now();
 
     try {
@@ -1225,20 +1228,36 @@ const APP_VERSION = "v28";
     return error ? `${error.name || "Error"}: ${error.message || ""}`.trim() : "알 수 없음";
   }
 
-  // ‘지금 동기화’가 응답 없이 실패했을 때: 서버 자체에 닿는지(/v1/health)부터 확인해 원인을 나눈다.
+  // ‘지금 동기화’가 응답 없이 실패했을 때: 단계별로 요청을 보내 어느 요청이 끊기는지 가린다.
+  async function probe(label, url, options = {}) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
+    const started = Date.now();
+    try {
+      const res = await fetch(url, { cache: "no-store", ...options, signal: controller.signal });
+      const body = await res.text();
+      return { ok: res.ok, text: `${label} ${res.status}(${Math.round(body.length / 1024)}KB, ${((Date.now() - started) / 1000).toFixed(1)}초)` };
+    } catch (error) {
+      return { ok: false, text: `${label} 실패(${describeError(error)}, ${((Date.now() - started) / 1000).toFixed(1)}초)` };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async function diagnoseRelay() {
     const relay = sanitizeRelayUrl(settings.relayUrl);
     const host = (() => { try { return new URL(relay).host; } catch { return relay; } })();
-    const detail = describeError(lastRelayError);
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 8000);
-      const res = await fetch(`${relay}/v1/health`, { cache: "no-store", signal: controller.signal });
-      clearTimeout(timer);
-      return `${host} 서버는 응답합니다(HTTP ${res.status}). 앱의 동기화 요청만 실패했습니다. 오류: ${detail}`;
-    } catch (probeError) {
-      return `이 기기에서 ${host}에 접속할 수 없습니다. 와이파이와 휴대폰 데이터 모두 안 되면 서버 장애이거나 통신망에서 막힌 것입니다. 브라우저 주소창에 ${relay}/v1/health 를 열어 확인해 주세요. 오류: ${describeError(probeError)}`;
+    const health = await probe("서버", `${relay}/v1/health`);
+    if (!health.ok && health.text.includes("실패")) {
+      return `이 기기에서 ${host}에 접속할 수 없습니다. 와이파이와 휴대폰 데이터 모두 안 되면 서버 장애이거나 통신망에서 막힌 것입니다. 브라우저 주소창에 ${relay}/v1/health 를 열어 확인해 주세요. [${health.text}]`;
     }
+    if (!syncCreds) return `[${health.text}] 동기화 코드가 연결되어 있지 않습니다.`;
+    const topicUrl = `${relay}/${syncCreds.topic}`;
+    const results = [health.text];
+    results.push((await probe("짧은 받기", `${topicUrl}/json?poll=1&since=1m`)).text);
+    results.push((await probe("전체 받기", `${topicUrl}/json?poll=1&since=all`)).text);
+    results.push((await probe("보내기", `${relay}/${syncCreds.topic}_probe`, { method: "POST", body: "probe" })).text);
+    return `동기화 진단: ${results.join(" · ")} · 마지막 오류: ${describeError(lastRelayError)}`;
   }
 
   function reportRelayFailure(error) {
@@ -4089,7 +4108,7 @@ const APP_VERSION = "v28";
       if (ok) {
         showToast("동기화를 요청했습니다. 다른 기기가 열려 있으면 바뀐 메모가 곧 들어옵니다.");
       } else if (lastRelayError && !lastRelayError.limited && navigator.onLine && !String(lastRelayError.message).startsWith("HTTP")) {
-        showToast(await diagnoseRelay(), { duration: 15000 });
+        showToast(await diagnoseRelay(), { duration: 30000 });
       } else {
         showToast(lastRelayFailure || "동기화 서버에 연결할 수 없습니다.", { duration: 8000 });
       }
