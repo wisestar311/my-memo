@@ -1,7 +1,7 @@
 "use strict";
 
 // 앱 버전. 새 버전을 배포할 때 sw.js 의 VERSION(→ CACHE_NAME)과 같은 값으로 함께 올린다.
-const APP_VERSION = "v29";
+const APP_VERSION = "v30";
 
 (() => {
   // ===== Constants =====
@@ -1257,6 +1257,7 @@ const APP_VERSION = "v29";
     results.push((await probe("짧은 받기", `${topicUrl}/json?poll=1&since=1m`)).text);
     results.push((await probe("전체 받기", `${topicUrl}/json?poll=1&since=all`)).text);
     results.push((await probe("보내기", `${relay}/${syncCreds.topic}_probe`, { method: "POST", body: "probe" })).text);
+    results.push((await probe("보내기(GET)", `${relay}/${syncCreds.topic}_probe/publish?message=probe`)).text);
     return `동기화 진단: ${results.join(" · ")} · 마지막 오류: ${describeError(lastRelayError)}`;
   }
 
@@ -1560,6 +1561,24 @@ const APP_VERSION = "v29";
     return new Uint8Array(await new Response(stream).arrayBuffer());
   }
 
+  // 일부 환경(iOS Safari 등)에서 ntfy.sh 로 보내는 POST 만 응답 없이 끊기는 일이 있다(2026-12 사용자 진단).
+  // ntfy 는 GET /<주제>/publish?message=… 로도 보낼 수 있으므로, POST 가 네트워크 오류로 실패하면 GET 으로 보내고
+  // 이 실행 동안은 계속 GET 을 쓴다. 메시지는 이미 암호문이고 4096바이트보다 작다.
+  let publishViaGet = false;
+
+  async function publishToRelay(postUrl, body) {
+    const viaGet = () => fetch(`${postUrl}/publish?message=${encodeURIComponent(body)}`, { method: "GET", cache: "no-store" });
+    if (publishViaGet) return viaGet();
+    try {
+      return await fetch(postUrl, { method: "POST", body });
+    } catch (error) {
+      if (!navigator.onLine) throw error;
+      const res = await viaGet();
+      publishViaGet = true;
+      return res;
+    }
+  }
+
   async function sendRelayEnvelope(envelope) {
     if (!syncCreds || !navigator.onLine) return false;
     const relay = sanitizeRelayUrl(settings.relayUrl);
@@ -1571,7 +1590,7 @@ const APP_VERSION = "v29";
       // Keep every encrypted ntfy message comfortably under 4096 bytes
       if (rawBytes.length <= 1800) {
         const cipher = await encryptPayload(syncCreds.aesKey, rawJson);
-        const res = await fetch(postUrl, { method: "POST", body: cipher });
+        const res = await publishToRelay(postUrl, cipher);
         if (res.status === 429) throw relayLimitError(res);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return true;
@@ -1595,7 +1614,7 @@ const APP_VERSION = "v29";
           data: b64.slice(idx * chunkSize, (idx + 1) * chunkSize)
         };
         const cipher = await encryptPayload(syncCreds.aesKey, JSON.stringify(chunkEnv));
-        const res = await fetch(postUrl, { method: "POST", body: cipher });
+        const res = await publishToRelay(postUrl, cipher);
         if (res.status === 429) throw relayLimitError(res);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         if (idx + 1 < total) {
