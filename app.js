@@ -1,7 +1,7 @@
 "use strict";
 
 // 앱 버전. 새 버전을 배포할 때 sw.js 의 VERSION(→ CACHE_NAME)과 같은 값으로 함께 올린다.
-const APP_VERSION = "v30";
+const APP_VERSION = "v31";
 
 (() => {
   // ===== Constants =====
@@ -1258,6 +1258,14 @@ const APP_VERSION = "v30";
     results.push((await probe("전체 받기", `${topicUrl}/json?poll=1&since=all`)).text);
     results.push((await probe("보내기", `${relay}/${syncCreds.topic}_probe`, { method: "POST", body: "probe" })).text);
     results.push((await probe("보내기(GET)", `${relay}/${syncCreds.topic}_probe/publish?message=probe`)).text);
+    try {
+      const marker = `probe-${Date.now()}`;
+      await publishNoCors(`${relay}/${syncCreds.topic}_probe`, marker, true);
+      results.push("응답 안 읽고 보내기 도착함");
+    } catch (error) {
+      results.push(`응답 안 읽고 보내기 ${error.message === "보낸 메시지가 서버에 도착하지 않았습니다" ? "도착 안 함" : `실패(${describeError(error)})`}`);
+    }
+    results.push(`현재 보내기 방식 ${publishMode}`);
     return `동기화 진단: ${results.join(" · ")} · 마지막 오류: ${describeError(lastRelayError)}`;
   }
 
@@ -1561,22 +1569,55 @@ const APP_VERSION = "v30";
     return new Uint8Array(await new Response(stream).arrayBuffer());
   }
 
-  // 일부 환경(iOS Safari 등)에서 ntfy.sh 로 보내는 POST 만 응답 없이 끊기는 일이 있다(2026-12 사용자 진단).
-  // ntfy 는 GET /<주제>/publish?message=… 로도 보낼 수 있으므로, POST 가 네트워크 오류로 실패하면 GET 으로 보내고
-  // 이 실행 동안은 계속 GET 을 쓴다. 메시지는 이미 암호문이고 4096바이트보다 작다.
-  let publishViaGet = false;
+  // 일부 환경(iOS Safari 등)에서 ntfy.sh 로 ‘보내기’ 요청만 응답 없이 끊긴다(2026-12 사용자 진단: 받기 200, POST·GET 보내기 Load failed).
+  // 순서: POST → GET /<주제>/publish?message=… → 응답을 읽지 않는 no-cors GET.
+  // no-cors 는 결과를 알 수 없으므로, 처음 쓸 때 받기(poll)로 그 메시지가 실제로 도착했는지 확인한 뒤에만 계속 쓴다.
+  // 메시지는 이미 base64url 암호문이고 4096바이트보다 작다.
+  let publishMode = "post"; // "post" | "get" | "nocors"
+
+  async function messageArrived(topicUrl, body, sentAtSec) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await new Promise((r) => setTimeout(r, 700 * (attempt + 1)));
+      try {
+        const res = await fetch(`${topicUrl}/json?poll=1&since=${sentAtSec - 5}`, { cache: "no-store" });
+        const text = await res.text();
+        if (text.split("\n").some((line) => { try { return JSON.parse(line).message === body; } catch { return false; } })) return true;
+      } catch { /* 다음 시도 */ }
+    }
+    return false;
+  }
+
+  async function publishNoCors(postUrl, body, verify) {
+    const sentAtSec = Math.floor(Date.now() / 1000);
+    await fetch(`${postUrl}/publish?message=${encodeURIComponent(body)}`, { method: "GET", mode: "no-cors", cache: "no-store" });
+    if (verify && !(await messageArrived(postUrl, body, sentAtSec))) {
+      throw new Error("보낸 메시지가 서버에 도착하지 않았습니다");
+    }
+    return new Response("{}", { status: 200 });
+  }
 
   async function publishToRelay(postUrl, body) {
     const viaGet = () => fetch(`${postUrl}/publish?message=${encodeURIComponent(body)}`, { method: "GET", cache: "no-store" });
-    if (publishViaGet) return viaGet();
-    try {
-      return await fetch(postUrl, { method: "POST", body });
-    } catch (error) {
-      if (!navigator.onLine) throw error;
-      const res = await viaGet();
-      publishViaGet = true;
-      return res;
+    if (publishMode === "nocors") return publishNoCors(postUrl, body, false);
+    if (publishMode === "get") {
+      try { return await viaGet(); } catch (error) { if (!navigator.onLine) throw error; }
+    } else {
+      try {
+        return await fetch(postUrl, { method: "POST", body });
+      } catch (error) {
+        if (!navigator.onLine) throw error;
+      }
+      try {
+        const res = await viaGet();
+        publishMode = "get";
+        return res;
+      } catch (error) {
+        if (!navigator.onLine) throw error;
+      }
     }
+    const res = await publishNoCors(postUrl, body, true);
+    publishMode = "nocors";
+    return res;
   }
 
   async function sendRelayEnvelope(envelope) {
