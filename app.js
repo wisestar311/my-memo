@@ -1,7 +1,7 @@
 "use strict";
 
 // 앱 버전. 새 버전을 배포할 때 sw.js 의 VERSION(→ CACHE_NAME)과 같은 값으로 함께 올린다.
-const APP_VERSION = "v32";
+const APP_VERSION = "v33";
 
 (() => {
   // ===== Constants =====
@@ -1265,6 +1265,12 @@ const APP_VERSION = "v32";
     } catch (error) {
       results.push(`응답 안 읽고 보내기 ${error.message === "보낸 메시지가 서버에 도착하지 않았습니다" ? "도착 안 함" : `실패(${describeError(error)})`}`);
     }
+    try {
+      await publishViaFrame(`${relay}/${syncCreds.topic}_probe`, `probe-frame-${Date.now()}`, true);
+      results.push("페이지처럼 열어 보내기 도착함");
+    } catch (error) {
+      results.push(`페이지처럼 열어 보내기 ${error.message === "보낸 메시지가 서버에 도착하지 않았습니다" ? "도착 안 함" : `실패(${describeError(error)})`}`);
+    }
     results.push(`현재 보내기 방식 ${publishMode}`);
     return `동기화 진단: ${results.join(" · ")} · 마지막 오류: ${describeError(lastRelayError)}`;
   }
@@ -1597,9 +1603,38 @@ const APP_VERSION = "v32";
     return new Response("{}", { status: 200 });
   }
 
+  // 주소창으로 연 보내기 주소는 성공하는데 fetch 는 모두 막히는 환경(2026-12-21 사용자 확인)을 위해,
+  // 숨은 iframe 으로 그 주소를 ‘페이지처럼’ 연다. 결과는 읽을 수 없으므로 처음에는 받기로 도착을 확인한다.
+  function publishViaFrame(postUrl, body, verify) {
+    const sentAtSec = Math.floor(Date.now() / 1000);
+    return new Promise((resolve) => {
+      const frame = document.createElement("iframe");
+      frame.setAttribute("aria-hidden", "true");
+      frame.tabIndex = -1;
+      frame.style.cssText = "position:absolute;width:1px;height:1px;border:0;left:-9999px;top:-9999px;";
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        setTimeout(() => frame.remove(), 1000);
+        resolve();
+      };
+      frame.addEventListener("load", finish);
+      setTimeout(finish, 8000);
+      frame.src = `${postUrl}/publish?message=${encodeURIComponent(body)}`;
+      document.body.appendChild(frame);
+    }).then(async () => {
+      if (verify && !(await messageArrived(postUrl, body, sentAtSec))) {
+        throw new Error("보낸 메시지가 서버에 도착하지 않았습니다");
+      }
+      return new Response("{}", { status: 200 });
+    });
+  }
+
   async function publishToRelay(postUrl, body) {
     const viaGet = () => fetch(`${postUrl}/publish?message=${encodeURIComponent(body)}`, { method: "GET", cache: "no-store", referrerPolicy: "no-referrer" });
     if (publishMode === "nocors") return publishNoCors(postUrl, body, false);
+    if (publishMode === "frame") return publishViaFrame(postUrl, body, false);
     if (publishMode === "get") {
       try { return await viaGet(); } catch (error) { if (!navigator.onLine) throw error; }
     } else {
@@ -1616,8 +1651,15 @@ const APP_VERSION = "v32";
         if (!navigator.onLine) throw error;
       }
     }
-    const res = await publishNoCors(postUrl, body, true);
-    publishMode = "nocors";
+    try {
+      const res = await publishNoCors(postUrl, body, true);
+      publishMode = "nocors";
+      return res;
+    } catch (error) {
+      if (!navigator.onLine) throw error;
+    }
+    const res = await publishViaFrame(postUrl, body, true);
+    publishMode = "frame";
     return res;
   }
 

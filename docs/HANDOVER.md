@@ -4,18 +4,18 @@
 >
 > 작업할 때마다: ① 열린 일 표의 상태를 고치고, ② 해결된 항목은 ‘해결된 일’로 옮기고, ③ 변경 이력 맨 위에 새 버전 섹션을 추가하고, ④ 앱 버전이 바뀌면 [버전 기록](../CHANGELOG.md)에도 사용자 관점으로 적는다.
 
-## 현재 상태 (v32, 2026-12-21 기준)
+## 현재 상태 (v33, 2026-12-21 기준)
 
 | 항목 | 내용 |
 |---|---|
 | 형태 | GitHub Pages에 그대로 올리는 정적 웹앱. 빌드 도구·npm·외부 CDN 없음. 경로는 모두 상대 경로 |
 | 주소 | https://wisestar311.github.io/my-memo/ |
 | 파일 | `index.html`(세 탭·위젯·모달) · `style.css`(테마 변수·포스트잇·반응형. 맨 끝 ‘v23 화면 디자인’ 절이 현재 화면 구성을 정한다) · `app.js`(즉시 실행 함수 하나에 저장→테마·설정→메모 CRUD→ntfy E2EE 동기화→스냅샷→렌더링·탭→체크리스트→위젯·PiP→이벤트→서비스 워커·버전 확인→`init`) · `drive-upload.js`(Google Drive 업로드) · `sw.js`(앱 셸 캐시) · `manifest.json` |
-| 버전 | `app.js`의 `APP_VERSION`과 `sw.js`의 `VERSION`을 항상 같이 올린다. 현재 둘 다 `v32` |
+| 버전 | `app.js`의 `APP_VERSION`과 `sw.js`의 `VERSION`을 항상 같이 올린다. 현재 둘 다 `v33` |
 | 브라우저 저장 키 | `mymemo_data_v1`(메모·체크리스트·휴지통), `mymemo_settings_v1`(기기별 설정), `mymemo_dirty_v1`(동기화 전송 대기열), `mymemo_body_height_v1:<메모ID>`(본문 높이, 동기화 제외), `mymemo_sync_mark_v1`(동기화 코드별로 릴레이를 마지막으로 끝까지 읽은 시각, v25), `mymemo_pinned_widget`, `mymemo_sw_reload_at`(sessionStorage), `drive-public-client`·`drive-public-picker-key`·`drive-public-updated`(Google 앱 설정과 저장 시각, 기기 간 동기화됨). Drive 세션은 탭의 sessionStorage에 만료 시각과 함께 보관 |
 | 외부 서비스 | ① ntfy 릴레이(기본 `https://ntfy.sh`): 메모 동기화와 빠른 보내기. 무료 한도 파일당 약 2MB, 3시간 보관. 인터넷 주소(IP)마다 요청 수·하루 메시지 수 제한이 있어 같은 와이파이의 기기들이 한도를 함께 쓴다. 넘으면 HTTP 429. 거절이 반복되면 ntfy.sh가 그 IP를 방화벽(fail2ban)으로 1시간, 재범 시 최대 4시간 차단한다(공식 문서). 차단 중에는 HTTP 응답 없이 연결 자체가 실패한다 ② Google Identity(`accounts.google.com/gsi/client`)와 Drive API: 오래 보관 → Google Drive 업로드, `drive.file` 범위 (별도 API 저장소는 v23에서 삭제) |
 | 사용법 문서 | `README.md`(전체), `docs/USER_GUIDE.md`(요약) |
-| 배포 | v31까지 main 머지·Pages 배포 완료(PR #25~#33). v32는 브랜치 `claude/sync-noreferrer` → main 머지 |
+| 배포 | v32까지 main 머지·Pages 배포 완료(PR #25~#34). v33은 브랜치 `claude/sync-iframe` → main 머지 |
 
 ### 보안에 관한 판단
 
@@ -34,6 +34,7 @@
 | 6 | 접힌 묶음이 있는 목록에서 끌어 옮기기, 위젯 체크리스트가 스크롤된 상태에서 끌 때 위치 오차 | v12 | 실기기 검증 | 미확인 |
 | 7 | 설치형 앱에서 상단 ‘📌 위젯으로’ 버튼이 다시 보이는지(v22에서 CSS 숨김 해제) | v22 | 실기기 검증 | 미확인 |
 | 8 | v26 배포 후 모든 기기를 v26으로 새로고침. v25 이하 기기는 v26이 보내는 압축 조각(`z:1`)을 읽지 못하고, v24 이하는 열 때마다 전체 재전송을 한다 | v26 | 배포 | 대기 |
+| 18 | **v32 진단: Referer를 빼도 POST·GET·no-cors 보내기 모두 실패/도착 안 함.** 남은 차이는 navigation(주소창) 대 fetch. v33에서 숨은 iframe 보내기 시도. 도착 안 함이면 PC 브라우저 시험 후 동기화 방식 교체(Google Drive 등) 검토 | v33 | 원인 확인 | 대기 |
 | 17 | **v31 진단: no-cors 보내기도 도착 안 함. 그러나 같은 기기(Tailscale VPN 켜짐, 콘텐츠 차단기 꺼짐)에서 Safari 주소창으로 연 `https://ntfy.sh/mymemo_test_0001/publish?message=hello`는 성공(`event: message`).** 서버·IP는 정상, 웹페이지에서 보낸 요청만 막힘. 남은 차이는 Referer·Origin·쿠키·Sec-Fetch 헤더. v32에서 동기화 요청의 Referer 제거. 그래도 안 되면 PC 브라우저 시험으로 iOS 문제인지 서버 앞단 문제인지 구분 | v32 | 원인 확인 | 대기 |
 | 16 | **v30 진단(사용자, 두 기기): 보내기(GET)도 `Load failed`.** 받기는 정상. v31에서 Origin 헤더 없이 가는 no-cors GET 보내기 + 받기로 도착 확인을 시도. 진단의 ‘응답 안 읽고 보내기 도착함/도착 안 함’으로 판정. 도착 안 함이면 ntfy.sh가 이 기기들의 보내기를 막는 것 → 다른 릴레이 서버(고급 설정)로 바꾸거나 브라우저 주소창에서 `https://ntfy.sh/<임의주제>/publish?message=hello` 응답 확인 | v31 | 원인 확인 | 대기 |
 | 15 | **v29 진단 결과(사용자): 서버·짧은 받기·전체 받기 200(0KB), 보내기(POST)만 `TypeError: Load failed`(0.2초).** POST가 왜 끊기는지는 미확인(ntfy 서버 코드는 POST 응답에도 CORS 헤더를 보냄 → 서버 앞단 문제로 추정). v30에서 GET 보내기로 우회. 실제 기기에서 ‘보내기(GET)’가 200인지, 기기 간 전달되는지 확인 필요. 빠른 보내기(파일 전송)는 POST·PUT을 그대로 써서 같은 문제가 있을 수 있음 | v30 | 실기기 검증 | 대기 |
@@ -72,6 +73,13 @@
 | 위젯 안내 모달을 본 화면에서 열 수 없음(`#widget-guide-btn`·`#back-to-widget-btn`을 CSS가 항상 숨김) | 2026-12-14 검토 | v22에서 수정 | 안내는 **화면 설정 → ⧉ 위젯·앱 설치 안내**로 이동(상단에 두면 375px 화면에서 상단 줄이 한 줄 늘어남). ‘위젯으로’ 버튼은 설치형 앱에서만 보이도록 기존 JS 규칙을 되살림 |
 
 ## 변경 이력 (최신순)
+
+### v33 · 숨은 iframe으로 보내기 (2026-12-21)
+
+- v32 진단: Referer를 빼도 보내기 3방식 모두 실패. 주소창으로 연 같은 형식의 주소만 성공한 상태라, 남은 차이는 요청 종류(navigation 대 fetch)로 판단.
+- `publishViaFrame()`: 화면 밖 1px iframe의 `src`를 `/<topic>/publish?message=…`로 열어 문서 요청으로 보낸다. load(최대 8초) 뒤 제거. 처음에는 `messageArrived()`로 도착 확인 후 `publishMode = "frame"`으로 고정. 보내기 순서: POST → GET → no-cors → frame.
+- 진단에 ‘페이지처럼 열어 보내기 도착함/도착 안 함’ 추가.
+- 검증(Playwright 모의, document 요청이 아닌 보내기 전부 차단): 메모 20개·편집 전달, 회귀 통과.
 
 ### v32 · 동기화 요청에서 Referer 제거 (2026-12-21)
 
