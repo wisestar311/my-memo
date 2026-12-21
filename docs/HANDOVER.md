@@ -4,18 +4,18 @@
 >
 > 작업할 때마다: ① 열린 일 표의 상태를 고치고, ② 해결된 항목은 ‘해결된 일’로 옮기고, ③ 변경 이력 맨 위에 새 버전 섹션을 추가하고, ④ 앱 버전이 바뀌면 [버전 기록](../CHANGELOG.md)에도 사용자 관점으로 적는다.
 
-## 현재 상태 (v28, 2026-12-21 기준)
+## 현재 상태 (v29, 2026-12-21 기준)
 
 | 항목 | 내용 |
 |---|---|
 | 형태 | GitHub Pages에 그대로 올리는 정적 웹앱. 빌드 도구·npm·외부 CDN 없음. 경로는 모두 상대 경로 |
 | 주소 | https://wisestar311.github.io/my-memo/ |
 | 파일 | `index.html`(세 탭·위젯·모달) · `style.css`(테마 변수·포스트잇·반응형. 맨 끝 ‘v23 화면 디자인’ 절이 현재 화면 구성을 정한다) · `app.js`(즉시 실행 함수 하나에 저장→테마·설정→메모 CRUD→ntfy E2EE 동기화→스냅샷→렌더링·탭→체크리스트→위젯·PiP→이벤트→서비스 워커·버전 확인→`init`) · `drive-upload.js`(Google Drive 업로드) · `sw.js`(앱 셸 캐시) · `manifest.json` |
-| 버전 | `app.js`의 `APP_VERSION`과 `sw.js`의 `VERSION`을 항상 같이 올린다. 현재 둘 다 `v28` |
+| 버전 | `app.js`의 `APP_VERSION`과 `sw.js`의 `VERSION`을 항상 같이 올린다. 현재 둘 다 `v29` |
 | 브라우저 저장 키 | `mymemo_data_v1`(메모·체크리스트·휴지통), `mymemo_settings_v1`(기기별 설정), `mymemo_dirty_v1`(동기화 전송 대기열), `mymemo_body_height_v1:<메모ID>`(본문 높이, 동기화 제외), `mymemo_sync_mark_v1`(동기화 코드별로 릴레이를 마지막으로 끝까지 읽은 시각, v25), `mymemo_pinned_widget`, `mymemo_sw_reload_at`(sessionStorage), `drive-public-client`·`drive-public-picker-key`·`drive-public-updated`(Google 앱 설정과 저장 시각, 기기 간 동기화됨). Drive 세션은 탭의 sessionStorage에 만료 시각과 함께 보관 |
 | 외부 서비스 | ① ntfy 릴레이(기본 `https://ntfy.sh`): 메모 동기화와 빠른 보내기. 무료 한도 파일당 약 2MB, 3시간 보관. 인터넷 주소(IP)마다 요청 수·하루 메시지 수 제한이 있어 같은 와이파이의 기기들이 한도를 함께 쓴다. 넘으면 HTTP 429. 거절이 반복되면 ntfy.sh가 그 IP를 방화벽(fail2ban)으로 1시간, 재범 시 최대 4시간 차단한다(공식 문서). 차단 중에는 HTTP 응답 없이 연결 자체가 실패한다 ② Google Identity(`accounts.google.com/gsi/client`)와 Drive API: 오래 보관 → Google Drive 업로드, `drive.file` 범위 (별도 API 저장소는 v23에서 삭제) |
 | 사용법 문서 | `README.md`(전체), `docs/USER_GUIDE.md`(요약) |
-| 배포 | v27까지 main 머지·Pages 배포 완료(PR #25~#29). v28은 브랜치 `claude/sync-diagnose` → main 머지 |
+| 배포 | v28까지 main 머지·Pages 배포 완료(PR #25~#30). v29는 브랜치 `claude/sync-steps` → main 머지 |
 
 ### 보안에 관한 판단
 
@@ -34,6 +34,7 @@
 | 6 | 접힌 묶음이 있는 목록에서 끌어 옮기기, 위젯 체크리스트가 스크롤된 상태에서 끌 때 위치 오차 | v12 | 실기기 검증 | 미확인 |
 | 7 | 설치형 앱에서 상단 ‘📌 위젯으로’ 버튼이 다시 보이는지(v22에서 CSS 숨김 해제) | v22 | 실기기 검증 | 미확인 |
 | 8 | v26 배포 후 모든 기기를 v26으로 새로고침. v25 이하 기기는 v26이 보내는 압축 조각(`z:1`)을 읽지 못하고, v24 이하는 열 때마다 전체 재전송을 한다 | v26 | 배포 | 대기 |
+| 14 | **v28 진단 결과(사용자, iOS Safari 계열): `/v1/health`는 HTTP 200, 앱의 동기화 요청만 `TypeError: Load failed`.** 서버 접속·CORS 설정(ntfy `server.go` 확인)은 정상. v29 단계별 진단(짧은 받기·전체 받기·보내기)으로 어느 요청이 끊기는지 확인 필요 | v29 | 원인 확인 | 대기 |
 | 13 | **사용자 보고(2026-12-21): 와이파이를 꺼도(LTE) 같은 ‘응답 없음’.** IP 차단만으로는 설명이 안 됨. v28 진단 문구로 ‘서버 접속 불가’인지 ‘서버는 되는데 앱 요청만 실패’인지 확인 필요. 휴대폰 브라우저에서 `https://ntfy.sh/v1/health` 결과도 확인. 서버 접속 불가면 화면 설정의 릴레이 서버 주소를 다른 ntfy 서버로 바꾸는 방안 | v28 | 원인 확인 | 대기 |
 | 12 | 다른 망(LTE)에서는 동기화되는지로 IP 차단 여부 확인, 1~4시간 뒤 같은 와이파이에서 자동 복구되는지 | v27 | 실기기 검증 | 미확인 |
 | 11 | 실제 ntfy.sh에서 ‘동기화 재시도’가 사라지는지, 429일 때 ‘요청 한도 초과 · N분 뒤 재시도’ 표시와 자동 재시도 확인. ntfy.sh 익명 한도의 정확한 현재 값은 미확인 | v25 | 실기기 검증 | 미확인 |
@@ -68,6 +69,13 @@
 | 위젯 안내 모달을 본 화면에서 열 수 없음(`#widget-guide-btn`·`#back-to-widget-btn`을 CSS가 항상 숨김) | 2026-12-14 검토 | v22에서 수정 | 안내는 **화면 설정 → ⧉ 위젯·앱 설치 안내**로 이동(상단에 두면 375px 화면에서 상단 줄이 한 줄 늘어남). ‘위젯으로’ 버튼은 설치형 앱에서만 보이도록 기존 JS 규칙을 되살림 |
 
 ## 변경 이력 (최신순)
+
+### v29 · 단계별 진단과 증분 받기 (2026-12-21)
+
+- v28 진단 결과: 서버(`/v1/health`) 200, 앱 요청만 `TypeError: Load failed`(Safari의 네트워크/CORS 실패 문구). ntfy 서버 코드상 주제 요청과 오류 응답 모두 `Access-Control-Allow-Origin`을 보낸다.
+- 의심: 주제 캐시에 v24~v25 때 쌓인 큰 조각 메시지가 많아 `since=all` 받기가 중간에 끊길 가능성(추론). 그래서 poll이 지난번에 끝까지 읽은 시각(− 10분)부터만 받도록 바꿨다(`since=<unix 초>`, 처음 연결이면 `all`).
+- `diagnoseRelay()`를 단계별로: 서버(`/v1/health`) → 짧은 받기(`since=1m`) → 전체 받기(`since=all`) → 보내기(`<topic>_probe`에 POST). 각 결과의 상태 코드·크기·시간 또는 오류를 한 줄로 30초간 표시.
+- 검증(Playwright 모의): 전체 받기만 실패하는 경우에도 ‘지금 동기화’ 성공, 주제 요청 전부 실패 시 단계별 문구 확인, 회귀 통과.
 
 ### v28 · 동기화 실패 진단 (2026-12-21)
 
