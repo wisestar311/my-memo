@@ -4,23 +4,24 @@
 >
 > 작업할 때마다: ① 열린 일 표의 상태를 고치고, ② 해결된 항목은 ‘해결된 일’로 옮기고, ③ 변경 이력 맨 위에 새 버전 섹션을 추가하고, ④ 앱 버전이 바뀌면 [버전 기록](../CHANGELOG.md)에도 사용자 관점으로 적는다.
 
-## 현재 상태 (v34, 2026-12-21 기준)
+## 현재 상태 (v35, 2026-12-22 기준)
 
 | 항목 | 내용 |
 |---|---|
 | 형태 | GitHub Pages에 그대로 올리는 정적 웹앱. 빌드 도구·npm·외부 CDN 없음. 경로는 모두 상대 경로 |
 | 주소 | https://wisestar311.github.io/my-memo/ |
-| 파일 | `index.html`(세 탭·위젯·모달) · `style.css`(테마 변수·포스트잇·반응형. 맨 끝 ‘v23 화면 디자인’ 절이 현재 화면 구성을 정한다) · `app.js`(즉시 실행 함수 하나에 저장→테마·설정→메모 CRUD→ntfy E2EE 동기화→스냅샷→렌더링·탭→체크리스트→위젯·PiP→이벤트→서비스 워커·버전 확인→`init`) · `drive-upload.js`(Google Drive 업로드) · `sw.js`(앱 셸 캐시) · `manifest.json` |
-| 버전 | `app.js`의 `APP_VERSION`과 `sw.js`의 `VERSION`을 항상 같이 올린다. 현재 둘 다 `v34` |
-| 브라우저 저장 키 | `mymemo_data_v1`(메모·체크리스트·휴지통), `mymemo_settings_v1`(기기별 설정), `mymemo_dirty_v1`(동기화 전송 대기열), `mymemo_body_height_v1:<메모ID>`(본문 높이, 동기화 제외), `mymemo_sync_mark_v1`(동기화 코드별로 릴레이를 마지막으로 끝까지 읽은 시각, v25), `mymemo_pinned_widget`, `mymemo_sw_reload_at`(sessionStorage), `drive-public-client`·`drive-public-picker-key`·`drive-public-updated`(Google 앱 설정과 저장 시각, 기기 간 동기화됨). Drive 세션은 탭의 sessionStorage에 만료 시각과 함께 보관 |
-| 외부 서비스 | ① ntfy 릴레이(기본 `https://ntfy.sh`): 메모 동기화와 빠른 보내기. 무료 한도 파일당 약 2MB, 3시간 보관. 인터넷 주소(IP)마다 요청 수·하루 메시지 수 제한이 있어 같은 와이파이의 기기들이 한도를 함께 쓴다. 넘으면 HTTP 429. 거절이 반복되면 ntfy.sh가 그 IP를 방화벽(fail2ban)으로 1시간, 재범 시 최대 4시간 차단한다(공식 문서). 차단 중에는 HTTP 응답 없이 연결 자체가 실패한다 ② Google Identity(`accounts.google.com/gsi/client`)와 Drive API: 오래 보관 → Google Drive 업로드, `drive.file` 범위 (별도 API 저장소는 v23에서 삭제) |
+| 파일 | `index.html`(세 탭·위젯·모달) · `style.css`(테마 변수·포스트잇·반응형. 맨 끝 ‘v23 화면 디자인’ 절이 현재 화면 구성을 정한다) · `app.js`(즉시 실행 함수 하나에 저장→테마·설정→메모 CRUD→E2EE·Google Drive 동기화(v35)→스냅샷→렌더링·탭→체크리스트→위젯·PiP→이벤트→서비스 워커·버전 확인→`init`) · `drive-upload.js`(Google Drive 업로드) · `sw.js`(앱 셸 캐시) · `manifest.json` |
+| 버전 | `app.js`의 `APP_VERSION`과 `sw.js`의 `VERSION`을 항상 같이 올린다. 현재 둘 다 `v35` |
+| 브라우저 저장 키 | `mymemo_data_v1`(메모·체크리스트·휴지통), `mymemo_settings_v1`(기기별 설정), `mymemo_dirty_v1`(동기화 전송 대기열), `mymemo_body_height_v1:<메모ID>`(본문 높이, 동기화 제외), `mymemo_drive_token_v1`(메모 동기화용 Google 접근 토큰·만료 시각·클라이언트 ID, v35. 약 1시간 유효), `mymemo_pinned_widget`, `mymemo_sw_reload_at`(sessionStorage), `drive-public-client`·`drive-public-picker-key`·`drive-public-updated`(Google 앱 설정과 저장 시각, 기기 간 동기화됨). Drive 세션은 탭의 sessionStorage에 만료 시각과 함께 보관 |
+| 외부 서비스 | ⓪ **메모 동기화(v35~): Google Drive `appDataFolder`**(범위 `drive.appdata`). 같은 Google 계정의 앱 전용 숨은 공간에 `mymemo-<주제>.json` 파일 하나(동기화 코드로 AES-256-GCM 암호화한 전체 메모 + Google 앱 설정). 앱이 보이는 동안 30초마다, 편집 3초 뒤 버전 확인→바뀌었으면 받아 병합→원격보다 새 메모가 있으면 전체 업로드 ① ntfy 릴레이(기본 `https://ntfy.sh`): **v35부터 빠른 보내기만**. 2026-12-22 확인: ntfy.sh 앞단(`ntlb`)이 Origin/Referer/`Sec-Fetch-Site: cross-site`가 붙은 보내기를 403 `{"code":40399,"error":"blocked"}`로 막아 웹앱에서는 보낼 수 없음(받기는 됨). 무료 한도 파일당 약 2MB, 3시간 보관. 인터넷 주소(IP)마다 요청 수·하루 메시지 수 제한이 있어 같은 와이파이의 기기들이 한도를 함께 쓴다. 넘으면 HTTP 429. 거절이 반복되면 ntfy.sh가 그 IP를 방화벽(fail2ban)으로 1시간, 재범 시 최대 4시간 차단한다(공식 문서). 차단 중에는 HTTP 응답 없이 연결 자체가 실패한다 ② Google Identity(`accounts.google.com/gsi/client`)와 Drive API: 오래 보관 → Google Drive 업로드, `drive.file` 범위 (별도 API 저장소는 v23에서 삭제) |
 | 사용법 문서 | `README.md`(전체), `docs/USER_GUIDE.md`(요약) |
-| 배포 | v33까지 main 머지·Pages 배포 완료(PR #25~#35). v34는 브랜치 `claude/sync-probe-topic` → main 머지 |
+| 배포 | v34까지 main 머지·Pages 배포 완료(PR #25~#36). v35는 브랜치 `claude/drive-sync` → main 머지 |
 
 ### 보안에 관한 판단
 
 - **Drive 접근 토큰을 sessionStorage에 두는 것**: 같은 페이지에서 실행되는 스크립트는 토큰을 읽을 수 있다(XSS 위험). 다음 이유로 받아들일 만하다고 판단했다. 앱은 외부 라이브러리를 쓰지 않고, 사용자 입력은 `textContent`로 넣는다. 토큰은 탭을 닫으면 사라지며 약 1시간 뒤 만료된다. 범위가 `drive.file`이라 앱이 만든 파일만 다룬다. **예외**: Google 로그인 스크립트(`gsi/client`)는 외부에서 불러오는 유일한 스크립트이므로, Google이 이 스크립트를 바꾸면 페이지 전체에 영향을 줄 수 있다. Drive 기능을 쓰는 한 피할 수 없다.
-- 메모 동기화 코드와 빠른 보내기 키는 브라우저 밖으로 나가지 않는다. 릴레이는 암호문만 본다.
+- 메모 동기화 코드와 빠른 보내기 키는 브라우저 밖으로 나가지 않는다. 릴레이와 Google Drive는 암호문만 본다.
+- v35 메모 동기화용 Google 접근 토큰은 **localStorage**에 둔다(앱을 다시 열어도 1시간 안에는 다시 로그인하지 않도록). 범위가 `drive.appdata`라 이 앱의 숨은 공간만 접근하고, 약 1시간 뒤 만료된다. 서버가 없어 갱신 토큰은 쓸 수 없으므로 만료 뒤에는 사용자가 ‘Google 계정으로 동기화 연결’을 다시 눌러야 한다.
 - v24부터 Google 앱 설정(OAuth 클라이언트 ID·Picker API 키)을 같은 암호화 채널로 다른 기기에 보낸다. 두 값은 웹 페이지에 원래 공개되는 식별자라 비밀번호급은 아니지만, 동기화 코드를 아는 사람은 받을 수 있다. 액세스 토큰은 보내지 않는다.
 
 ## 열린 일
@@ -29,20 +30,12 @@
 |---|---|---|---|---|
 | 1 | 실제 iPad·iPhone Safari와 설치형 앱에서 새 버전 적용·재실행·화면 확인(세 테마, 화면 배율, 터치 끌기, 화면 회전) | v13~v23 | 실기기 검증 | 미확인 |
 | 2 | 실제 Google 계정으로 Drive 폴더 업로드, 새로고침 후 세션 유지, 만료 후 재연결 | v20, v21 | 실기기 검증 | 미확인 |
-| 3 | 실제 ntfy.sh로 두 기기 간 메모 동기화, 삭제·복원 전달, 빠른 보내기 업로드·다운로드, iOS Safari 파일 저장 | v17, v21 | 실기기 검증 | 미확인 |
 | 5 | 저장 공간 부족 시 경고가 실제로 뜨는지 | v16 | 실기기 검증 | 미확인 |
 | 6 | 접힌 묶음이 있는 목록에서 끌어 옮기기, 위젯 체크리스트가 스크롤된 상태에서 끌 때 위치 오차 | v12 | 실기기 검증 | 미확인 |
 | 7 | 설치형 앱에서 상단 ‘📌 위젯으로’ 버튼이 다시 보이는지(v22에서 CSS 숨김 해제) | v22 | 실기기 검증 | 미확인 |
-| 8 | v26 배포 후 모든 기기를 v26으로 새로고침. v25 이하 기기는 v26이 보내는 압축 조각(`z:1`)을 읽지 못하고, v24 이하는 열 때마다 전체 재전송을 한다 | v26 | 배포 | 대기 |
-| 19 | **v33 진단: iframe 보내기도 ‘도착 안 함’. 사용자 확인: 주소창 보내기 `mymemo_test_0001`·앱 형식 이름 `mmv1_0123…ab` 모두 성공, `json?poll=1&since=all`로 hello 받기 성공.** 서버·망·채널 이름 형식은 원인 아님. 앱의 도착 확인(최대 약 4초)이 너무 짧았을 가능성 → v34에서 15초로 늘리고, 진단 때 고정 시험 채널 `mymemo_test_0002`에 네 방식(app-post/get/nocors/frame-시각)으로 보내 사람이 `https://ntfy.sh/mymemo_test_0002/json?poll=1&since=all`로 직접 확인 | v34 | 원인 확인 | 대기 |
-| 18 | **v32 진단: Referer를 빼도 POST·GET·no-cors 보내기 모두 실패/도착 안 함.** 남은 차이는 navigation(주소창) 대 fetch. v33에서 숨은 iframe 보내기 시도. 도착 안 함이면 PC 브라우저 시험 후 동기화 방식 교체(Google Drive 등) 검토 | v33 | 원인 확인 | 대기 |
-| 17 | **v31 진단: no-cors 보내기도 도착 안 함. 그러나 같은 기기(Tailscale VPN 켜짐, 콘텐츠 차단기 꺼짐)에서 Safari 주소창으로 연 `https://ntfy.sh/mymemo_test_0001/publish?message=hello`는 성공(`event: message`).** 서버·IP는 정상, 웹페이지에서 보낸 요청만 막힘. 남은 차이는 Referer·Origin·쿠키·Sec-Fetch 헤더. v32에서 동기화 요청의 Referer 제거. 그래도 안 되면 PC 브라우저 시험으로 iOS 문제인지 서버 앞단 문제인지 구분 | v32 | 원인 확인 | 대기 |
-| 16 | **v30 진단(사용자, 두 기기): 보내기(GET)도 `Load failed`.** 받기는 정상. v31에서 Origin 헤더 없이 가는 no-cors GET 보내기 + 받기로 도착 확인을 시도. 진단의 ‘응답 안 읽고 보내기 도착함/도착 안 함’으로 판정. 도착 안 함이면 ntfy.sh가 이 기기들의 보내기를 막는 것 → 다른 릴레이 서버(고급 설정)로 바꾸거나 브라우저 주소창에서 `https://ntfy.sh/<임의주제>/publish?message=hello` 응답 확인 | v31 | 원인 확인 | 대기 |
-| 15 | **v29 진단 결과(사용자): 서버·짧은 받기·전체 받기 200(0KB), 보내기(POST)만 `TypeError: Load failed`(0.2초).** POST가 왜 끊기는지는 미확인(ntfy 서버 코드는 POST 응답에도 CORS 헤더를 보냄 → 서버 앞단 문제로 추정). v30에서 GET 보내기로 우회. 실제 기기에서 ‘보내기(GET)’가 200인지, 기기 간 전달되는지 확인 필요. 빠른 보내기(파일 전송)는 POST·PUT을 그대로 써서 같은 문제가 있을 수 있음 | v30 | 실기기 검증 | 대기 |
-| 14 | **v28 진단 결과(사용자, iOS Safari 계열): `/v1/health`는 HTTP 200, 앱의 동기화 요청만 `TypeError: Load failed`.** 서버 접속·CORS 설정(ntfy `server.go` 확인)은 정상. v29 단계별 진단(짧은 받기·전체 받기·보내기)으로 어느 요청이 끊기는지 확인 필요 | v29 | 원인 확인 | 대기 |
-| 13 | **사용자 보고(2026-12-21): 와이파이를 꺼도(LTE) 같은 ‘응답 없음’.** IP 차단만으로는 설명이 안 됨. v28 진단 문구로 ‘서버 접속 불가’인지 ‘서버는 되는데 앱 요청만 실패’인지 확인 필요. 휴대폰 브라우저에서 `https://ntfy.sh/v1/health` 결과도 확인. 서버 접속 불가면 화면 설정의 릴레이 서버 주소를 다른 ntfy 서버로 바꾸는 방안 | v28 | 원인 확인 | 대기 |
-| 12 | 다른 망(LTE)에서는 동기화되는지로 IP 차단 여부 확인, 1~4시간 뒤 같은 와이파이에서 자동 복구되는지 | v27 | 실기기 검증 | 미확인 |
-| 11 | 실제 ntfy.sh에서 ‘동기화 재시도’가 사라지는지, 429일 때 ‘요청 한도 초과 · N분 뒤 재시도’ 표시와 자동 재시도 확인. ntfy.sh 익명 한도의 정확한 현재 값은 미확인 | v25 | 실기기 검증 | 미확인 |
+| 8 | v35 배포 후 모든 기기를 v35로 새로고침. v34 이하는 ntfy로만 동기화해 v35 기기와 메모를 주고받지 못한다 | v35 | 배포 | 대기 |
+| 20 | **v35 Google Drive 동기화 실기기 확인**: ① Google Cloud 콘솔에서 Drive API 사용 설정, OAuth 동의 화면에 `.../auth/drive.appdata` 범위 허용(테스트 모드면 사용자 계정이 테스트 사용자에 있어야 함), 승인된 JavaScript 원본 `https://wisestar311.github.io` ② 기기마다 웹 클라이언트 ID 저장 → 동기화 창 ‘Google 계정으로 동기화 연결’ ③ 두 기기 간 메모·삭제 전달 ④ 1시간 뒤 ‘Google 연결 필요’ 표시와 재연결 ⑤ iOS 설치형 앱에서 로그인 팝업이 열리는지 | v35 | 실기기 검증 | 미확인 |
+| 21 | 빠른 보내기도 ntfy.sh로 보내므로 같은 403 차단으로 동작하지 않음. 개인 ntfy 서버 주소를 쓰거나 Drive로 옮길지 결정 필요 | v35 | 결정 | 대기 |
 | 10 | 실제 Google 계정으로: 설정 저장 → 다른 기기에 자동 입력 → 연결, 끌어다 놓기로 여러 파일 업로드, 오래 보관을 펼칠 때 폴더 새 탭(설치형 앱·iOS에서 앱을 떠나는지) | v24 | 실기기 검증 | 미확인 |
 | 9 | v23 새 디자인을 iPhone·iPad Safari에서 확인: 테이프 위치, 본문 공책 줄과 글줄 정렬, 체크리스트 선택 제목, 360px 이하 탭 줄. `color-mix`·`:has`·개별 `rotate`/`translate` 속성은 Safari 16.2 이상 필요 | v23 | 실기기 검증 | 미확인 |
 
@@ -62,6 +55,7 @@
 
 | 항목 | 출처 | 해결 | 근거 |
 |---|---|---|---|
+| 메모 동기화가 계속 안 됨 — 보내기만 `Load failed`(사용자 보고, 2026-12-20~22, 열린 일 #11~#19) | 사용자 | v35에서 동기화를 Google Drive로 교체 | 2026-12-22 작업 환경에서 ntfy.sh에 직접 요청: Origin·Referer·`Sec-Fetch-Site: cross-site` 중 하나라도 붙은 보내기는 403 `blocked`(origin `ntlb`, CORS 헤더 없음 → 브라우저에는 `Load failed`). 헤더 없는 요청·주소창 직접 입력과 받기는 통과. 브라우저가 붙이는 헤더라 앱에서 피할 수 없음. v25~v34의 IP 차단·VPN·Referer·도착 지연 추정은 모두 틀렸음 |
 | `node --check`를 실행하지 못함 | v17 | 2026-12-16 | `app.js`·`sw.js`·`drive-upload.js` 문법 검사 통과 |
 | v26 배포 후에도 “동기화 서버에 연결할 수 없습니다”(사용자 보고, 2026-12-20) | 사용자 | v27에서 표시·재접속 개선 | HTTP 응답이 없는 연결 실패 = v24~v25의 반복 429로 ntfy.sh가 IP를 1~4시간 차단했을 가능성(추론, 미확인). 차단은 앱에서 풀 수 없고 시간이 지나야 풀림 |
 | ‘지금 동기화’에서 “동기화 서버에 연결할 수 없습니다”(사용자 보고, 2026-12-20) | 사용자 | v26에서 수정 | 버튼이 휴지통 포함 전체를 다시 보내 ntfy 하루 메시지 한도를 소진. 한도 중에도 실시간 연결이 4초마다 재접속해 한도가 풀리지 않음. 실패 이유를 표시하지 않음 |
@@ -74,6 +68,16 @@
 | 위젯 안내 모달을 본 화면에서 열 수 없음(`#widget-guide-btn`·`#back-to-widget-btn`을 CSS가 항상 숨김) | 2026-12-14 검토 | v22에서 수정 | 안내는 **화면 설정 → ⧉ 위젯·앱 설치 안내**로 이동(상단에 두면 375px 화면에서 상단 줄이 한 줄 늘어남). ‘위젯으로’ 버튼은 설치형 앱에서만 보이도록 기존 JS 규칙을 되살림 |
 
 ## 변경 이력 (최신순)
+
+### v35 · 메모 동기화를 Google Drive로 교체 (2026-12-22)
+
+- **원인 확정**: ntfy.sh 앞단이 다른 웹사이트에서 온 보내기를 403으로 막는다(위 ‘해결된 일’). 앱 쪽 우회 불가.
+- `app.js`: ntfy 동기화 엔진(SSE·poll·hello·스냅샷 조각·gzip·보내기 우회 4종·진단·429 처리, `mymemo_sync_mark_v1`) 삭제. `driveSync()`로 교체: `appDataFolder`에서 `mymemo-<주제>.json` 검색 → `version`이 바뀌었으면 받아 `mergeNotesList` → 원격 목록보다 새 메모(또는 새 Google 앱 설정)가 있으면 전체를 암호화해 업로드(PATCH, 없으면 multipart 생성). 한 번에 하나만 돌고, 도는 중 요청은 끝난 뒤 한 번 더. 동시에 올려 한쪽이 덮여도 다음 차례에 진 쪽이 다시 올려 합쳐진다.
+- 로그인: Google Identity 토큰 클라이언트(`drive.appdata`). 로그인 팝업이 막히지 않도록 동기화를 켜면 `gsi/client`를 미리 불러 두고, 버튼 클릭에서 바로 `requestAccessToken`. 토큰이 없거나 401이면 상태 ‘Google 연결 필요’와 동기화 창의 연결 버튼.
+- 동기화 창: 제목·설명·보안 문구를 Drive 기준으로, 고급 설정은 ‘빠른 보내기 릴레이 서버’로 이름 변경(빠른 보내기는 그대로 ntfy).
+- 검증: `drive-sync-test.js`(모의 Google 로그인·Drive, 두 기기): A 작성 → 업로드, B 로그인 필요 표시 → 연결 → 받기, B 수정·새 메모 → A ‘지금 동기화’로 받기, 401 → ‘Google 연결 필요’, 다른 동기화 코드는 다른 파일, ntfy 요청 0건.
+- 남은 일: 열린 일 #20(실기기·Google 콘솔 설정), #21(빠른 보내기).
+
 
 ### v34 · 도착 확인 시간 늘리기와 공개 시험 채널 (2026-12-21)
 

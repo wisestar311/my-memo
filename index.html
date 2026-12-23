@@ -195,8 +195,8 @@
     <div class="modal">
       <div class="modal-header">
         <div>
-          <h2 id="sync-modal-title">로그인 없는 기기 동기화</h2>
-          <p class="modal-subtitle">Mac · Windows · iOS · Android 어디서나 같은 동기화 코드만 입력하면 실시간 동기화됩니다.</p>
+          <h2 id="sync-modal-title">기기 동기화 (Google Drive)</h2>
+          <p class="modal-subtitle">같은 동기화 코드 + 같은 Google 계정으로 연결한 기기끼리 메모가 맞춰집니다(앱이 열려 있으면 30초마다).</p>
         </div>
         <button class="icon-btn modal-close" data-close-modal="sync-modal" type="button" aria-label="닫기">&times;</button>
       </div>
@@ -209,7 +209,7 @@
         <!-- Active Room Panel -->
         <div id="sync-active-panel" class="sync-card hidden">
           <div class="sync-card-head">
-            <span class="badge badge-ok" id="sync-modal-badge">실시간 암호화 동기화 중</span>
+            <span class="badge badge-ok" id="sync-modal-badge">Drive 동기화 중</span>
             <span class="sync-last-time" id="sync-last-time"></span>
           </div>
 
@@ -221,6 +221,11 @@
             </div>
           </div>
 
+          <div id="drive-sync-login" class="alert-box alert-warn hidden">
+            <p>이 기기에서 Google 계정 연결이 필요합니다. 연결은 약 1시간 유지되며, 끊기면 이 버튼을 다시 눌러 주세요.</p>
+            <button id="drive-sync-connect-btn" class="btn btn-primary" type="button">Google 계정으로 동기화 연결</button>
+          </div>
+
           <div class="action-row">
             <button id="copy-invite-btn" class="btn btn-primary" type="button">초대 링크 복사</button>
             <button id="share-invite-btn" class="btn btn-soft hidden" type="button">다른 앱으로 공유</button>
@@ -228,7 +233,7 @@
           </div>
 
           <div class="sync-security-note">
-            🔒 모든 메모는 기기에서 <strong>AES-256-GCM</strong>으로 암호화되어 전송되며, 코드가 없으면 서버에서도 내용을 볼 수 없습니다.
+            🔒 메모는 기기에서 <strong>AES-256-GCM</strong>으로 암호화한 뒤 내 Google Drive의 앱 전용 숨은 공간에만 저장합니다. 동기화 코드가 없으면 Google도 내용을 볼 수 없습니다. Google 앱 설정(웹 클라이언트 ID)은 ‘파일 동기화’ 탭 → 오래 보관에서 저장합니다.
           </div>
 
           <div class="sync-disconnect-row">
@@ -271,9 +276,9 @@
 
         <!-- Advanced Relay Settings -->
         <details class="advanced-box">
-          <summary>고급 설정 (동기화 릴레이 서버)</summary>
+          <summary>고급 설정 (빠른 보내기 릴레이 서버)</summary>
           <div class="advanced-body">
-            <p class="help-text">기본값은 공개 무료 서버(<code>https://ntfy.sh</code>)입니다. 개인 ntfy 서버를 운영 중이면 주소를 바꿀 수 있습니다.</p>
+            <p class="help-text">‘빠른 보내기’에만 쓰는 ntfy 서버 주소입니다(메모 동기화는 Google Drive). 2026-12-22부터 공개 서버 <code>https://ntfy.sh</code>는 웹앱에서 보내기를 막고 있어, 빠른 보내기를 쓰려면 개인 ntfy 서버 주소가 필요합니다.</p>
             <div class="input-row">
               <input id="relay-url-input" type="url" placeholder="https://ntfy.sh" aria-label="릴레이 서버 주소">
               <button id="save-relay-btn" class="btn btn-soft" type="button">저장</button>
