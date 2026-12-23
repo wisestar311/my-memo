@@ -1,7 +1,7 @@
 "use strict";
 
 // 앱 버전. 새 버전을 배포할 때 sw.js 의 VERSION(→ CACHE_NAME)과 같은 값으로 함께 올린다.
-const APP_VERSION = "v34";
+const APP_VERSION = "v35";
 
 (() => {
   // ===== Constants =====
@@ -85,13 +85,6 @@ const APP_VERSION = "v34";
 
   // Sync runtime
   let syncCreds = null; // { normalized, topic, aesKey }
-  let eventSource = null;
-  let reconnectTimer = null;
-  let debouncePushTimers = new Map();
-  let seenRelayIds = new Set();
-  let chunkBuffers = new Map();
-  let lastPeerReplyAt = new Map();
-  let pushQueue = Promise.resolve();
   let broadcastChannel = null;
 
   // ===== Utilities =====
@@ -329,27 +322,6 @@ const APP_VERSION = "v34";
     } catch {
       // Ignore
     }
-  }
-
-  // ===== 마지막으로 릴레이를 끝까지 읽은 시각 =====
-  // hello 에 실어 보내면, 다른 기기는 그 뒤에 바뀐 메모만 답한다(전체 재전송으로 ntfy 요청 한도를 넘지 않게).
-  const SYNC_MARK_KEY = "mymemo_sync_mark_v1";
-  const SYNC_MARK_MARGIN_MS = 10 * 60 * 1000; // 기기 간 시계 차이 여유
-  const HELLO_MAX_AGE_MS = 10 * 60 * 1000;    // 릴레이에 몇 시간씩 남는 옛 hello 에는 답하지 않는다(기기 시계 차이 여유 포함)
-
-  function readSyncMark() {
-    try {
-      const mark = JSON.parse(localStorage.getItem(SYNC_MARK_KEY));
-      return mark && mark.key === normalizeSyncKey(settings.syncKey) ? Number(mark.at) || 0 : 0;
-    } catch {
-      return 0;
-    }
-  }
-
-  function writeSyncMark(at) {
-    try {
-      localStorage.setItem(SYNC_MARK_KEY, JSON.stringify({ key: normalizeSyncKey(settings.syncKey), at }));
-    } catch { /* 다음 연결 때 전체를 다시 받는다 */ }
   }
 
   function markNoteDirty(noteId) {
@@ -1030,7 +1002,27 @@ const APP_VERSION = "v34";
     return new TextDecoder().decode(plainBuf);
   }
 
-  // ===== Cloud Relay Sync Engine (ntfy.sh / custom ntfy) =====
+  // ===== Google Drive 동기화 엔진 =====
+  // 2026-12-22 확인: ntfy.sh 앞단(ntlb)이 다른 웹사이트에서 온 보내기를 403 "blocked"로 막는다(받기는 됨).
+  // 그래서 메모 동기화는 Google Drive의 앱 전용 숨은 폴더(appDataFolder)에 암호화한 파일 하나를 두고 맞춘다.
+  // - 파일 이름: mymemo-<동기화 코드에서 만든 주제>.json → 같은 Google 계정 + 같은 동기화 코드인 기기끼리 공유
+  // - 내용: 동기화 코드로 만든 AES-256-GCM 키로 암호화한 { v, savedAt, notes, driveConfig }
+  // - 맞추는 법: 원격 version 이 바뀌었으면 받아서 메모 단위로 병합(updatedAt 이 큰 쪽) →
+  //   원격에 없거나 원격보다 새 메모가 있으면 전체를 다시 올린다. 동시에 올려 한쪽이 덮여도 다음 차례에 다시 합쳐진다.
+  // - Google 접근 토큰은 약 1시간 유효하다. 만료되면 사용자가 ‘Google 다시 연결’을 눌러야 한다(서버가 없어 자동 갱신 불가).
+  const DRIVE_SYNC_SCOPE = "https://www.googleapis.com/auth/drive.appdata";
+  const DRIVE_TOKEN_KEY = "mymemo_drive_token_v1";
+  const DRIVE_SYNC_INTERVAL_MS = 30 * 1000;
+  const DRIVE_API = "https://www.googleapis.com/drive/v3/files";
+  const DRIVE_UPLOAD_API = "https://www.googleapis.com/upload/drive/v3/files";
+  let driveFile = { topic: null, id: null, version: null, remote: {} };
+  let driveSyncTimer = null;
+  let driveSyncSoonTimer = null;
+  let driveSyncRunning = null;
+  let driveSyncAgain = false;
+  let lastSyncError = "";
+  let gisLoading = null;
+
   function setSyncStatus(status, labelOverride = null) {
     ui.syncStatus = status;
     const pill = document.getElementById("sync-status-btn");
@@ -1040,9 +1032,10 @@ const APP_VERSION = "v34";
     const labels = {
       local: "로컬 저장",
       syncing: "동기화 중...",
-      connected: "실시간 동기화",
+      connected: "Drive 동기화",
       offline: "오프라인",
-      error: "동기화 재시도"
+      error: "동기화 오류",
+      login: "Google 연결 필요"
     };
     if (label) label.textContent = labelOverride || labels[status] || "로컬 저장";
 
@@ -1055,462 +1048,265 @@ const APP_VERSION = "v34";
     updateSyncModalUI();
   }
 
-  function closeEventSource() {
-    if (reconnectTimer) {
-      clearTimeout(reconnectTimer);
-      reconnectTimer = null;
+  function loadDriveToken() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(DRIVE_TOKEN_KEY));
+      if (saved?.token && saved.expires > Date.now() + 60 * 1000 && saved.client === readDriveConfig().client) return saved;
+    } catch { /* 저장된 토큰 없음 */ }
+    return null;
+  }
+
+  function saveDriveToken(token, expiresInSec, client) {
+    try {
+      localStorage.setItem(DRIVE_TOKEN_KEY, JSON.stringify({ token, client, expires: Date.now() + Number(expiresInSec || 3600) * 1000 }));
+    } catch { /* 저장 못 하면 이번 실행 동안만 쓰지 못한다 */ }
+  }
+
+  function clearDriveToken() {
+    try { localStorage.removeItem(DRIVE_TOKEN_KEY); } catch { /* 무시 */ }
+  }
+
+  function hasDriveToken() {
+    return Boolean(loadDriveToken());
+  }
+
+  // 로그인 창은 사용자가 누른 순간 바로 열려야 하므로(Safari 팝업 차단) Google 로그인 모듈을 미리 받아 둔다.
+  function preloadGis() {
+    if (window.google?.accounts?.oauth2) return Promise.resolve();
+    if (gisLoading) return gisLoading;
+    gisLoading = new Promise((resolve, reject) => {
+      const el = document.createElement("script");
+      el.src = "https://accounts.google.com/gsi/client";
+      el.async = true;
+      el.onload = () => resolve();
+      el.onerror = () => {
+        el.remove();
+        gisLoading = null;
+        reject(new Error("Google 로그인 모듈을 불러오지 못했습니다."));
+      };
+      document.head.append(el);
+    });
+    return gisLoading;
+  }
+
+  // ‘Google 계정으로 동기화 연결’ 클릭에서 호출한다.
+  function connectDriveSync() {
+    const { client } = readDriveConfig();
+    if (!DRIVE_CLIENT_RE.test(client)) {
+      showToast("먼저 ‘파일 동기화’ 탭 → 오래 보관 → Google 앱 설정에서 웹 클라이언트 ID를 저장하세요.", { duration: 8000 });
+      return;
     }
-    if (eventSource) {
-      eventSource.close();
-      eventSource = null;
+    if (!window.google?.accounts?.oauth2) {
+      preloadGis().catch(() => {});
+      showToast("Google 로그인 모듈을 준비하는 중입니다. 잠시 후 다시 눌러 주세요.");
+      return;
+    }
+    google.accounts.oauth2.initTokenClient({
+      client_id: client,
+      scope: DRIVE_SYNC_SCOPE,
+      callback: (r) => {
+        if (!r?.access_token) {
+          showToast("Google 계정 승인이 필요합니다.");
+          return;
+        }
+        saveDriveToken(r.access_token, r.expires_in, client);
+        showToast("Google Drive 동기화를 연결했습니다.");
+        startDriveTimer();
+        driveSync({ force: true });
+      },
+      error_callback: () => showToast("Google 로그인 창이 닫혔거나 막혔습니다. 다시 눌러 주세요.")
+    }).requestAccessToken();
+  }
+
+  async function driveFetch(url, options = {}) {
+    const saved = loadDriveToken();
+    if (!saved) {
+      const error = new Error("Google 연결이 필요합니다.");
+      error.login = true;
+      throw error;
+    }
+    const res = await fetch(url, { ...options, headers: { ...options.headers, Authorization: `Bearer ${saved.token}` } });
+    if (res.status === 401) {
+      clearDriveToken();
+      const error = new Error("Google 연결이 만료되었습니다.");
+      error.login = true;
+      throw error;
+    }
+    if (!res.ok) throw new Error(`Google Drive 요청 실패 (HTTP ${res.status})`);
+    return res;
+  }
+
+  function notesToRemoteMap(list) {
+    const map = {};
+    for (const n of list) if (n && n.id) map[n.id] = n.updatedAt || 0;
+    return map;
+  }
+
+  async function driveSyncOnce(force) {
+    if (!syncCreds) return false;
+    if (!navigator.onLine) {
+      setSyncStatus("offline");
+      return false;
+    }
+    if (!hasDriveToken()) {
+      setSyncStatus("login");
+      return false;
+    }
+    if (driveFile.topic !== syncCreds.topic) driveFile = { topic: syncCreds.topic, id: null, version: null, remote: {} };
+    setSyncStatus("syncing");
+    try {
+      const name = `mymemo-${syncCreds.topic}.json`;
+      if (!driveFile.id) {
+        const q = encodeURIComponent(`name='${name}' and trashed=false`);
+        const res = await driveFetch(`${DRIVE_API}?spaces=appDataFolder&q=${q}&orderBy=modifiedTime%20desc&pageSize=5&fields=files(id,version)`, { cache: "no-store" });
+        const found = (await res.json()).files?.[0];
+        if (found) driveFile.id = found.id;
+      }
+
+      if (driveFile.id) {
+        const meta = await (await driveFetch(`${DRIVE_API}/${driveFile.id}?fields=id,version`, { cache: "no-store" })).json();
+        if (force || meta.version !== driveFile.version) {
+          const text = await (await driveFetch(`${DRIVE_API}/${driveFile.id}?alt=media`, { cache: "no-store" })).text();
+          const plain = await decryptPayload(syncCreds.aesKey, text.trim()).catch(() => null);
+          if (!plain) throw new Error("Drive의 동기화 파일을 풀 수 없습니다(동기화 코드가 다를 수 있음).");
+          const payload = JSON.parse(plain);
+          const list = Array.isArray(payload.notes) ? payload.notes : [];
+          mergeNotesList(list);
+          if (payload.driveConfig) applyIncomingDriveConfig(payload.driveConfig);
+          driveFile.version = meta.version;
+          driveFile.remote = notesToRemoteMap(list);
+          driveFile.remoteConfigAt = Number(payload.driveConfig?.updatedAt) || 0;
+        }
+      }
+
+      const localNotes = Object.values(state.notes);
+      const config = readDriveConfig();
+      const configValid = DRIVE_CLIENT_RE.test(config.client) && DRIVE_KEY_RE.test(config.key);
+      const needUpload = !driveFile.id ||
+        localNotes.some((n) => (driveFile.remote[n.id] ?? -1) < (n.updatedAt || 0)) ||
+        (configValid && config.updatedAt > (driveFile.remoteConfigAt || 0));
+
+      if (needUpload) {
+        const snapshot = JSON.parse(JSON.stringify(localNotes));
+        const payload = { v: 1, savedAt: Date.now(), from: state.deviceId, notes: snapshot };
+        if (configValid) payload.driveConfig = config;
+        const cipher = await encryptPayload(syncCreds.aesKey, JSON.stringify(payload));
+        let res;
+        if (driveFile.id) {
+          res = await driveFetch(`${DRIVE_UPLOAD_API}/${driveFile.id}?uploadType=media&fields=id,version`, {
+            method: "PATCH", headers: { "Content-Type": "text/plain" }, body: cipher
+          });
+        } else {
+          const boundary = `mymemo${randomId("b")}`;
+          const meta = JSON.stringify({ name, parents: ["appDataFolder"], mimeType: "text/plain" });
+          const body = `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n` +
+            `--${boundary}\r\nContent-Type: text/plain\r\n\r\n${cipher}\r\n--${boundary}--`;
+          res = await driveFetch(`${DRIVE_UPLOAD_API}?uploadType=multipart&fields=id,version`, {
+            method: "POST", headers: { "Content-Type": `multipart/related; boundary=${boundary}` }, body
+          });
+        }
+        const saved = await res.json();
+        driveFile.id = saved.id;
+        driveFile.version = saved.version;
+        driveFile.remote = notesToRemoteMap(snapshot);
+        driveFile.remoteConfigAt = configValid ? config.updatedAt : 0;
+        for (const original of snapshot) {
+          if (JSON.stringify(state.notes[original.id]) === JSON.stringify(original)) clearNoteDirty(original.id);
+        }
+      } else {
+        for (const id of Array.from(dirtyNoteIds)) {
+          if ((driveFile.remote[id] ?? -1) >= (state.notes[id]?.updatedAt || 0)) clearNoteDirty(id);
+        }
+      }
+
+      lastSyncError = "";
+      ui.lastSyncAt = Date.now();
+      setSyncStatus("connected");
+      return true;
+    } catch (error) {
+      if (error.login) {
+        setSyncStatus("login");
+        lastSyncError = error.message;
+      } else {
+        lastSyncError = navigator.onLine ? (error.message || "동기화 실패") : "인터넷에 연결되어 있지 않습니다.";
+        setSyncStatus(navigator.onLine ? "error" : "offline");
+      }
+      return false;
     }
   }
 
-  async function refreshSyncConnection({ isNewJoin = false } = {}) {
-    closeEventSource();
+  // 한 번에 하나만 돈다. 도는 중에 또 요청되면 끝난 뒤 한 번 더 돈다.
+  async function driveSync({ force = false } = {}) {
+    if (driveSyncRunning) {
+      driveSyncAgain = true;
+      return driveSyncRunning;
+    }
+    driveSyncRunning = driveSyncOnce(force);
+    try {
+      return await driveSyncRunning;
+    } finally {
+      driveSyncRunning = null;
+      if (driveSyncAgain) {
+        driveSyncAgain = false;
+        scheduleDriveSync(500);
+      }
+    }
+  }
+
+  function scheduleDriveSync(delayMs = 3000) {
+    if (!settings.syncKey) return;
+    if (driveSyncSoonTimer) clearTimeout(driveSyncSoonTimer);
+    driveSyncSoonTimer = setTimeout(() => {
+      driveSyncSoonTimer = null;
+      driveSync();
+    }, delayMs);
+  }
+
+  function startDriveTimer() {
+    if (driveSyncTimer) return;
+    driveSyncTimer = setInterval(() => {
+      if (document.visibilityState === "visible" && syncCreds && hasDriveToken()) driveSync();
+    }, DRIVE_SYNC_INTERVAL_MS);
+  }
+
+  function stopDriveTimer() {
+    if (driveSyncTimer) clearInterval(driveSyncTimer);
+    driveSyncTimer = null;
+    if (driveSyncSoonTimer) clearTimeout(driveSyncSoonTimer);
+    driveSyncSoonTimer = null;
+  }
+
+  async function refreshSyncConnection() {
+    stopDriveTimer();
     syncCreds = null;
 
     if (!settings.syncKey) {
       setSyncStatus("local");
       return;
     }
-
     if (!hasWebCrypto()) {
       setSyncStatus("error", "HTTPS 필요");
       return;
     }
-
-    if (!navigator.onLine) {
-      setSyncStatus("offline");
-      return;
-    }
-
-    setSyncStatus("syncing");
+    preloadGis().catch(() => {});
     try {
       syncCreds = await deriveSyncCredentials(settings.syncKey);
     } catch {
       setSyncStatus("error");
       return;
     }
-
-    // 1. Poll recent cached messages from relay
-    // (poll 이 기록을 갱신하므로, hello 에 실을 ‘지난번 동기화 시각’은 그 전에 읽어 둔다)
-    const previousMark = readSyncMark();
-    await pollRelayMessages(true);
-
-    // 2. Open live SSE stream
-    openRelayStream();
-
-    // 3. Flush dirty notes or push initial snapshot on new join (if we have local notes)
-    if (isNewJoin && Object.keys(state.notes).length > 0) {
-      await pushFullSnapshot();
-    } else if (dirtyNoteIds.size > 0) {
-      await flushDirtyNotes();
-    }
-
-    // 4. Ask any currently online peer to share newer state
-    enqueueRelayEnvelope({
-      type: "hello",
-      from: state.deviceId,
-      ts: Date.now(),
-      since: previousMark ? previousMark - SYNC_MARK_MARGIN_MS : 0
-    });
-
-    // 5. 오프라인일 때 저장한 Google 앱 설정도 다시 연결되면 보낸다(받는 쪽이 최신 여부를 판단).
-    pushDriveConfig();
-  }
-
-  let sseFailures = 0;
-
-  function openRelayStream() {
-    if (!syncCreds) return;
-    closeEventSource();
-
-    const relay = sanitizeRelayUrl(settings.relayUrl);
-    const sseUrl = `${relay}/${syncCreds.topic}/sse?since=all`;
-
-    try {
-      const es = new EventSource(sseUrl);
-      eventSource = es;
-
-      es.onopen = () => {
-        sseFailures = 0;
-        ui.lastSyncAt = Date.now();
-        setSyncStatus("connected");
-        if (dirtyNoteIds.size > 0) flushDirtyNotes();
-      };
-
-      es.onmessage = (ev) => {
-        if (!ev.data) return;
-        try {
-          const data = JSON.parse(ev.data);
-          if (data && data.event === "message" && data.message) {
-            handleIncomingRelayRaw(data.message, data.id);
-          }
-        } catch {
-          // Ignore keepalive or malformed frame
-        }
-      };
-
-      es.onerror = () => {
-        if (!navigator.onLine) {
-          setSyncStatus("offline");
-          return;
-        }
-        closeEventSource();
-        // 요청 한도에 걸린 동안에는 4초마다 다시 붙지 않는다(그 요청이 한도를 계속 소진한다).
-        // 한도 재시도 타이머가 끝나면 poll 뒤 실시간 연결을 다시 연다.
-        if (relayRetryTimer) return;
-        // 연결이 계속 안 되면(서버가 이 인터넷 주소를 잠시 막은 경우 등) 4초 → 8초 … 최대 5분 간격으로 늦춘다.
-        const delay = Math.min(4000 * 2 ** sseFailures, 5 * 60 * 1000);
-        sseFailures++;
-        setSyncStatus("error", delay >= 60000 ? `연결 안 됨 · ${Math.round(delay / 60000)}분 뒤 재시도` : "재연결 중...");
-        reconnectTimer = setTimeout(() => {
-          if (syncCreds && navigator.onLine) {
-            pollRelayMessages().finally(() => openRelayStream());
-          }
-        }, delay);
-      };
-    } catch {
-      setSyncStatus("error");
-    }
-  }
-
-  async function pollRelayMessages(atStartup = false) {
-    if (!syncCreds || !navigator.onLine) return;
-    const relay = sanitizeRelayUrl(settings.relayUrl);
-    // 지난번에 끝까지 읽었으면 그 뒤(여유 10분)만 받는다. 캐시에 쌓인 큰 조각들을 매번 다 받지 않도록.
-    const mark = readSyncMark();
-    const since = mark ? Math.floor((mark - SYNC_MARK_MARGIN_MS) / 1000) : "all";
-    const url = `${relay}/${syncCreds.topic}/json?poll=1&since=${since}`;
-    const startedAt = Date.now();
-
-    try {
-      const res = await fetch(url, { method: "GET", cache: "no-store", referrerPolicy: "no-referrer" });
-      if (res.status === 429) throw relayLimitError(res);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const text = await res.text();
-      const lines = text.split("\n").filter(Boolean);
-      for (const line of lines) {
-        try {
-          const obj = JSON.parse(line);
-          if (obj && obj.event === "message" && obj.message) {
-            await handleIncomingRelayRaw(obj.message, obj.id, atStartup);
-          }
-        } catch {
-          // Ignore single malformed line
-        }
-      }
-      writeSyncMark(startedAt);
-      ui.lastSyncAt = Date.now();
-      setSyncStatus("connected");
-    } catch (error) {
-      reportRelayFailure(error);
-    }
-  }
-
-  // ===== 릴레이 요청 한도(HTTP 429) =====
-  // ntfy.sh 는 인터넷 주소마다 요청 수와 하루 메시지 수를 제한한다. 같은 와이파이의 기기들은 한도를 함께 쓴다.
-  let relayRetryTimer = null;
-
-  function relayLimitError(res) {
-    const error = new Error("relay limit");
-    error.limited = true;
-    const wait = Number(res.headers.get("Retry-After"));
-    error.retryMs = Math.min(Math.max(Number.isFinite(wait) && wait > 0 ? wait * 1000 : 60000, 15000), 30 * 60 * 1000);
-    return error;
-  }
-
-  let lastRelayFailure = "";
-  let lastRelayError = null;
-
-  function describeError(error) {
-    return error ? `${error.name || "Error"}: ${error.message || ""}`.trim() : "알 수 없음";
-  }
-
-  // ‘지금 동기화’가 응답 없이 실패했을 때: 단계별로 요청을 보내 어느 요청이 끊기는지 가린다.
-  async function probe(label, url, options = {}) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 15000);
-    const started = Date.now();
-    try {
-      const res = await fetch(url, { cache: "no-store", referrerPolicy: "no-referrer", ...options, signal: controller.signal });
-      const body = await res.text();
-      return { ok: res.ok, text: `${label} ${res.status}(${Math.round(body.length / 1024)}KB, ${((Date.now() - started) / 1000).toFixed(1)}초)` };
-    } catch (error) {
-      return { ok: false, text: `${label} 실패(${describeError(error)}, ${((Date.now() - started) / 1000).toFixed(1)}초)` };
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-
-  async function diagnoseRelay() {
-    const relay = sanitizeRelayUrl(settings.relayUrl);
-    const host = (() => { try { return new URL(relay).host; } catch { return relay; } })();
-    const health = await probe("서버", `${relay}/v1/health`);
-    if (!health.ok && health.text.includes("실패")) {
-      return `이 기기에서 ${host}에 접속할 수 없습니다. 와이파이와 휴대폰 데이터 모두 안 되면 서버 장애이거나 통신망에서 막힌 것입니다. 브라우저 주소창에 ${relay}/v1/health 를 열어 확인해 주세요. [${health.text}]`;
-    }
-    if (!syncCreds) return `[${health.text}] 동기화 코드가 연결되어 있지 않습니다.`;
-    const topicUrl = `${relay}/${syncCreds.topic}`;
-    const results = [health.text];
-    results.push((await probe("짧은 받기", `${topicUrl}/json?poll=1&since=1m`)).text);
-    results.push((await probe("전체 받기", `${topicUrl}/json?poll=1&since=all`)).text);
-    results.push((await probe("보내기", `${relay}/${syncCreds.topic}_probe`, { method: "POST", body: "probe" })).text);
-    results.push((await probe("보내기(GET)", `${relay}/${syncCreds.topic}_probe/publish?message=probe`)).text);
-    try {
-      const marker = `probe-${Date.now()}`;
-      await publishNoCors(`${relay}/${syncCreds.topic}_probe`, marker, true);
-      results.push("응답 안 읽고 보내기 도착함");
-    } catch (error) {
-      results.push(`응답 안 읽고 보내기 ${error.message === "보낸 메시지가 서버에 도착하지 않았습니다" ? "도착 안 함" : `실패(${describeError(error)})`}`);
-    }
-    try {
-      await publishViaFrame(`${relay}/${syncCreds.topic}_probe`, `probe-frame-${Date.now()}`, true);
-      results.push("페이지처럼 열어 보내기 도착함");
-    } catch (error) {
-      results.push(`페이지처럼 열어 보내기 ${error.message === "보낸 메시지가 서버에 도착하지 않았습니다" ? "도착 안 함" : `실패(${describeError(error)})`}`);
-    }
-    // 사람이 브라우저로 확인할 수 있도록 고정된 시험 채널에도 네 방식으로 한 번씩 보낸다(내용은 방식 이름과 시각뿐).
-    const testTopic = `${relay}/mymemo_test_0002`;
-    const stamp = new Date().toTimeString().slice(0, 8).replace(/:/g, "");
-    await fetch(testTopic, { method: "POST", body: `app-post-${stamp}`, referrerPolicy: "no-referrer" }).catch(() => {});
-    await fetch(`${testTopic}/publish?message=app-get-${stamp}`, { cache: "no-store", referrerPolicy: "no-referrer" }).catch(() => {});
-    await fetch(`${testTopic}/publish?message=app-nocors-${stamp}`, { mode: "no-cors", cache: "no-store", referrerPolicy: "no-referrer" }).catch(() => {});
-    await publishViaFrame(testTopic, `app-frame-${stamp}`, false).catch(() => {});
-    results.push(`시험 채널 표시 ${stamp}`);
-    results.push(`현재 보내기 방식 ${publishMode}`);
-    return `동기화 진단: ${results.join(" · ")} · 마지막 오류: ${describeError(lastRelayError)}`;
-  }
-
-  function reportRelayFailure(error) {
-    lastRelayError = error || null;
-    lastRelayFailure = !navigator.onLine
-      ? "인터넷에 연결되어 있지 않습니다."
-      : error?.limited
-        ? `동기화 서버(ntfy.sh)의 요청 한도를 넘었습니다. ${Math.ceil(error.retryMs / 60000)}분 뒤 자동으로 다시 시도합니다.`
-        : error?.message?.startsWith("HTTP")
-          ? `동기화 서버가 요청을 거절했습니다. (${error.message})`
-          : "동기화 서버(ntfy.sh)에서 응답이 없습니다. 같은 와이파이의 다른 기기도 안 되면, 서버가 요청이 많았던 이 인터넷 주소를 잠시(1~4시간) 막은 것일 수 있습니다. 휴대폰 데이터(LTE)로 바꿔 확인해 보세요.";
     if (!navigator.onLine) {
       setSyncStatus("offline");
       return;
     }
-    if (!error?.limited) {
-      setSyncStatus("error");
-      return;
-    }
-    const minutes = Math.ceil(error.retryMs / 60000);
-    setSyncStatus("error", `요청 한도 초과 · ${minutes}분 뒤 재시도`);
-    if (relayRetryTimer) return;
-    relayRetryTimer = setTimeout(() => {
-      relayRetryTimer = null;
-      if (!syncCreds || !navigator.onLine) return;
-      pollRelayMessages().finally(() => {
-        if (dirtyNoteIds.size > 0) flushDirtyNotes();
-        if (!eventSource || eventSource.readyState === EventSource.CLOSED) openRelayStream();
-      });
-    }, error.retryMs);
+    startDriveTimer();
+    await driveSync({ force: true });
   }
 
-  async function handleIncomingRelayRaw(rawMessage, relayMsgId, atStartup = false) {
-    if (!syncCreds) return;
-    if (relayMsgId && seenRelayIds.has(relayMsgId)) return;
-    if (relayMsgId) {
-      seenRelayIds.add(relayMsgId);
-      if (seenRelayIds.size > 1500) {
-        const first = seenRelayIds.values().next().value;
-        seenRelayIds.delete(first);
-      }
-    }
-
-    let decrypted;
-    try {
-      decrypted = await decryptPayload(syncCreds.aesKey, rawMessage.trim());
-    } catch {
-      // Wrong key or corrupted payload — safely ignore
-      return;
-    }
-    if (!decrypted) return;
-
-    let envelope;
-    try {
-      envelope = JSON.parse(decrypted);
-    } catch {
-      return;
-    }
-    if (!envelope || typeof envelope !== "object") return;
-    if (envelope.from === state.deviceId) return;
-
-    if (envelope.type === "chunk") {
-      handleIncomingChunk(envelope);
-      return;
-    }
-
-    processSyncEnvelope(envelope, atStartup);
-  }
-
-  function handleIncomingChunk(env) {
-    const { mid, idx, total, data } = env;
-    if (!mid || typeof idx !== "number" || typeof total !== "number" || total <= 0 || total > 80) return;
-
-    // Cleanup stale buffers (> 5 min)
-    const now = Date.now();
-    for (const [k, v] of chunkBuffers.entries()) {
-      if (now - v.createdAt > 5 * 60 * 1000) chunkBuffers.delete(k);
-    }
-
-    let entry = chunkBuffers.get(mid);
-    if (!entry) {
-      entry = { parts: new Array(total), received: 0, total, createdAt: now };
-      chunkBuffers.set(mid, entry);
-    }
-    if (entry.parts[idx] === undefined) {
-      entry.parts[idx] = data;
-      entry.received++;
-    }
-
-    if (entry.received === entry.total) {
-      chunkBuffers.delete(mid);
-      try {
-        const bytes = base64UrlToBytes(entry.parts.join(""));
-        (env.z ? gunzipBytes(bytes) : Promise.resolve(bytes)).then((plain) => {
-          const inner = JSON.parse(new TextDecoder().decode(plain));
-          if (inner && inner.from !== state.deviceId) processSyncEnvelope(inner);
-        }).catch(() => { /* 깨진 조각 묶음은 무시 */ });
-      } catch {
-        // Ignore broken reassembly
-      }
-    }
-  }
-
-  function processSyncEnvelope(env, atStartup = false) {
-    ui.lastSyncAt = Date.now();
-
-    if (env.type === "note" && env.note) {
-      mergeNotesList([env.note]);
-      updateSyncModalUI();
-    } else if (env.type === "snapshot" && Array.isArray(env.notes)) {
-      mergeNotesList(env.notes);
-      updateSyncModalUI();
-    } else if (env.type === "drive-config") {
-      applyIncomingDriveConfig(env);
-    } else if (env.type === "hello" && env.from) {
-      // 방금 연결한 기기에만 답한다. 릴레이 캐시에 몇 시간씩 남는 옛 hello 에 답하면
-      // 앱을 열 때마다 모든 기기가 전체 메모를 다시 보내 요청 한도를 넘긴다.
-      // 앱을 열 때 처음 읽어 온 캐시 속 hello 는 지난 연결이다(그 기기가 지금 열려 있으면 우리 hello 에 답한다).
-      // 실행 중에는 seenRelayIds 가 이미 본 메시지를 걸러 주므로, 재연결 poll 에서 새로 보이는 hello 에는 답한다.
-      if (atStartup) return;
-      const sentAt = Number(env.ts) || 0;
-      if (Math.abs(Date.now() - sentAt) > HELLO_MAX_AGE_MS) return;
-      const prev = lastPeerReplyAt.get(env.from) || 0;
-      if (Date.now() - prev > 12000) {
-        lastPeerReplyAt.set(env.from, Date.now());
-        // 상대가 마지막으로 동기화한 뒤에 바뀐 메모만 보낸다(since 가 없으면 전체).
-        const since = Number(env.since) || 0;
-        const changed = Object.values(state.notes).filter(n => !since || (n.updatedAt || 0) > since);
-        if (changed.length > 0) {
-          pushFullSnapshot(changed);
-        } else {
-          pushDriveConfig();
-        }
-      }
-    }
-  }
-
-  function scheduleNotePush(noteId, delayMs = 800) {
+  function scheduleNotePush(noteId) {
     if (!settings.syncKey) return;
     markNoteDirty(noteId);
-
-    const existingTimer = debouncePushTimers.get(noteId);
-    if (existingTimer) clearTimeout(existingTimer);
-
-    const timer = setTimeout(() => {
-      debouncePushTimers.delete(noteId);
-      pushSingleNote(noteId);
-    }, delayMs);
-    debouncePushTimers.set(noteId, timer);
-  }
-
-  async function pushSingleNote(noteId) {
-    if (!syncCreds || !navigator.onLine) {
-      if (settings.syncKey && !navigator.onLine) setSyncStatus("offline");
-      return;
-    }
-    const note = state.notes[noteId];
-    if (!note) {
-      clearNoteDirty(noteId);
-      return;
-    }
-
-    const sentNote = JSON.parse(JSON.stringify(note));
-    const ok = await enqueueRelayEnvelope({
-      type: "note",
-      from: state.deviceId,
-      note: sentNote
-    });
-    if (ok) {
-      if (JSON.stringify(state.notes[noteId]) === JSON.stringify(sentNote)) clearNoteDirty(noteId);
-      ui.lastSyncAt = Date.now();
-      setSyncStatus("connected");
-    }
-  }
-
-  async function flushDirtyNotes() {
-    if (!syncCreds || !navigator.onLine) return;
-    const ids = Array.from(dirtyNoteIds);
-    for (const id of ids) {
-      await pushSingleNote(id);
-    }
-  }
-
-  async function pushFullSnapshot(subset = null) {
-    if (!syncCreds || !navigator.onLine) {
-      if (settings.syncKey && !navigator.onLine) setSyncStatus("offline");
-      return false;
-    }
-    setSyncStatus("syncing");
-    const allNotes = JSON.parse(JSON.stringify(subset || Object.values(state.notes)));
-
-    // 받는 쪽은 chunk 80개(약 84KB)를 넘는 메시지를 버리므로, 메모가 많아도 전달되도록
-    // 휴지통의 내용까지 포함해 스냅샷을 여러 묶음으로 나눈다.
-    const encoder = new TextEncoder();
-    const batches = [];
-    let batch = [];
-    let batchBytes = 0;
-    for (const note of allNotes) {
-      const size = encoder.encode(JSON.stringify(note)).length;
-      if (batch.length > 0 && batchBytes + size > SNAPSHOT_BATCH_BYTES) {
-        batches.push(batch);
-        batch = [];
-        batchBytes = 0;
-      }
-      batch.push(note);
-      batchBytes += size;
-    }
-    if (batch.length > 0) batches.push(batch);
-
-    let ok = true;
-    for (const part of batches) {
-      const sent = await enqueueRelayEnvelope({
-        type: "snapshot",
-        from: state.deviceId,
-        notes: part
-      });
-      if (!sent) {
-        ok = false;
-        break;
-      }
-      for (const original of part) {
-        if (JSON.stringify(state.notes[original.id]) === JSON.stringify(original)) clearNoteDirty(original.id);
-      }
-    }
-    if (ok) {
-      await pushDriveConfig();
-      ui.lastSyncAt = Date.now();
-      setSyncStatus("connected");
-    }
-    return ok;
+    scheduleDriveSync(3000);
   }
 
   // ===== Google 앱 설정(OAuth 클라이언트 ID·Picker API 키) 동기화 =====
@@ -1533,13 +1329,6 @@ const APP_VERSION = "v34";
     }
   }
 
-  async function pushDriveConfig() {
-    if (!syncCreds || !navigator.onLine) return false;
-    const config = readDriveConfig();
-    if (!DRIVE_CLIENT_RE.test(config.client) || !DRIVE_KEY_RE.test(config.key)) return false;
-    return enqueueRelayEnvelope({ type: "drive-config", from: state.deviceId, ...config });
-  }
-
   function applyIncomingDriveConfig(env) {
     const client = typeof env.client === "string" ? env.client.trim() : "";
     const key = typeof env.key === "string" ? env.key.trim() : "";
@@ -1560,166 +1349,7 @@ const APP_VERSION = "v34";
     showToast("다른 기기의 Google 앱 설정을 받았습니다.");
   }
 
-  document.addEventListener("drive-config-saved", () => { pushDriveConfig(); });
-
-  function enqueueRelayEnvelope(envelope) {
-    const task = pushQueue.then(() => sendRelayEnvelope(envelope));
-    pushQueue = task.catch(() => {});
-    return task;
-  }
-
-  async function gzipBytes(bytes) {
-    if (!("CompressionStream" in window) || !("DecompressionStream" in window)) return null;
-    try {
-      const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream("gzip"));
-      return new Uint8Array(await new Response(stream).arrayBuffer());
-    } catch {
-      return null;
-    }
-  }
-
-  async function gunzipBytes(bytes) {
-    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
-    return new Uint8Array(await new Response(stream).arrayBuffer());
-  }
-
-  // 일부 환경(iOS Safari 등)에서 ntfy.sh 로 ‘보내기’ 요청만 응답 없이 끊긴다(2026-12 사용자 진단: 받기 200, POST·GET 보내기 Load failed).
-  // 순서: POST → GET /<주제>/publish?message=… → 응답을 읽지 않는 no-cors GET.
-  // no-cors 는 결과를 알 수 없으므로, 처음 쓸 때 받기(poll)로 그 메시지가 실제로 도착했는지 확인한 뒤에만 계속 쓴다.
-  // 메시지는 이미 base64url 암호문이고 4096바이트보다 작다.
-  // 동기화 요청에는 어느 페이지에서 왔는지(Referer)를 붙이지 않는다. 주소창 보내기는 되는데 앱 보내기만 막히는 환경 대응이자 개인정보 보호.
-  let publishMode = "post"; // "post" | "get" | "nocors"
-
-  async function messageArrived(topicUrl, body, sentAtSec) {
-    // 서버가 여러 대로 나뉘어 있으면 보낸 메시지가 받기에 늦게 보일 수 있어 약 15초까지 기다린다.
-    for (let attempt = 0; attempt < 5; attempt++) {
-      await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
-      try {
-        const res = await fetch(`${topicUrl}/json?poll=1&since=${sentAtSec - 5}`, { cache: "no-store", referrerPolicy: "no-referrer" });
-        const text = await res.text();
-        if (text.split("\n").some((line) => { try { return JSON.parse(line).message === body; } catch { return false; } })) return true;
-      } catch { /* 다음 시도 */ }
-    }
-    return false;
-  }
-
-  async function publishNoCors(postUrl, body, verify) {
-    const sentAtSec = Math.floor(Date.now() / 1000);
-    await fetch(`${postUrl}/publish?message=${encodeURIComponent(body)}`, { method: "GET", mode: "no-cors", cache: "no-store", referrerPolicy: "no-referrer" });
-    if (verify && !(await messageArrived(postUrl, body, sentAtSec))) {
-      throw new Error("보낸 메시지가 서버에 도착하지 않았습니다");
-    }
-    return new Response("{}", { status: 200 });
-  }
-
-  // 주소창으로 연 보내기 주소는 성공하는데 fetch 는 모두 막히는 환경(2026-12-21 사용자 확인)을 위해,
-  // 숨은 iframe 으로 그 주소를 ‘페이지처럼’ 연다. 결과는 읽을 수 없으므로 처음에는 받기로 도착을 확인한다.
-  function publishViaFrame(postUrl, body, verify) {
-    const sentAtSec = Math.floor(Date.now() / 1000);
-    return new Promise((resolve) => {
-      const frame = document.createElement("iframe");
-      frame.setAttribute("aria-hidden", "true");
-      frame.tabIndex = -1;
-      frame.style.cssText = "position:absolute;width:1px;height:1px;border:0;left:-9999px;top:-9999px;";
-      let done = false;
-      const finish = () => {
-        if (done) return;
-        done = true;
-        setTimeout(() => frame.remove(), 1000);
-        resolve();
-      };
-      frame.addEventListener("load", finish);
-      setTimeout(finish, 8000);
-      frame.src = `${postUrl}/publish?message=${encodeURIComponent(body)}`;
-      document.body.appendChild(frame);
-    }).then(async () => {
-      if (verify && !(await messageArrived(postUrl, body, sentAtSec))) {
-        throw new Error("보낸 메시지가 서버에 도착하지 않았습니다");
-      }
-      return new Response("{}", { status: 200 });
-    });
-  }
-
-  async function publishToRelay(postUrl, body) {
-    const viaGet = () => fetch(`${postUrl}/publish?message=${encodeURIComponent(body)}`, { method: "GET", cache: "no-store", referrerPolicy: "no-referrer" });
-    if (publishMode === "nocors") return publishNoCors(postUrl, body, false);
-    if (publishMode === "frame") return publishViaFrame(postUrl, body, false);
-    if (publishMode === "get") {
-      try { return await viaGet(); } catch (error) { if (!navigator.onLine) throw error; }
-    } else {
-      try {
-        return await fetch(postUrl, { method: "POST", body, referrerPolicy: "no-referrer" });
-      } catch (error) {
-        if (!navigator.onLine) throw error;
-      }
-      try {
-        const res = await viaGet();
-        publishMode = "get";
-        return res;
-      } catch (error) {
-        if (!navigator.onLine) throw error;
-      }
-    }
-    try {
-      const res = await publishNoCors(postUrl, body, true);
-      publishMode = "nocors";
-      return res;
-    } catch (error) {
-      if (!navigator.onLine) throw error;
-    }
-    const res = await publishViaFrame(postUrl, body, true);
-    publishMode = "frame";
-    return res;
-  }
-
-  async function sendRelayEnvelope(envelope) {
-    if (!syncCreds || !navigator.onLine) return false;
-    const relay = sanitizeRelayUrl(settings.relayUrl);
-    const postUrl = `${relay}/${syncCreds.topic}`;
-    const rawJson = JSON.stringify(envelope);
-    const rawBytes = new TextEncoder().encode(rawJson);
-
-    try {
-      // Keep every encrypted ntfy message comfortably under 4096 bytes
-      if (rawBytes.length <= 1800) {
-        const cipher = await encryptPayload(syncCreds.aesKey, rawJson);
-        const res = await publishToRelay(postUrl, cipher);
-        if (res.status === 429) throw relayLimitError(res);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return true;
-      }
-
-      // 큰 메시지는 gzip 으로 줄여 조각 수(= ntfy 하루 메시지 수)를 줄인다. 받는 쪽은 z 표시로 구분한다.
-      const packed = await gzipBytes(rawBytes);
-      const b64 = bytesToBase64Url(packed || rawBytes);
-      const chunkSize = 1400;
-      const total = Math.ceil(b64.length / chunkSize);
-      const mid = randomId("m");
-
-      for (let idx = 0; idx < total; idx++) {
-        const chunkEnv = {
-          type: "chunk",
-          from: state.deviceId,
-          mid,
-          idx,
-          total,
-          ...(packed ? { z: 1 } : {}),
-          data: b64.slice(idx * chunkSize, (idx + 1) * chunkSize)
-        };
-        const cipher = await encryptPayload(syncCreds.aesKey, JSON.stringify(chunkEnv));
-        const res = await publishToRelay(postUrl, cipher);
-        if (res.status === 429) throw relayLimitError(res);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        if (idx + 1 < total) {
-          await new Promise((r) => setTimeout(r, 140));
-        }
-      }
-      return true;
-    } catch (error) {
-      reportRelayFailure(error);
-      return false;
-    }
-  }
+  document.addEventListener("drive-config-saved", () => { scheduleDriveSync(1000); });
 
   // ===== Snapshot URL Compression (#snap=...) & #room= Handling =====
   async function encodeSnapshotPayload(notes) {
@@ -3936,13 +3566,15 @@ const APP_VERSION = "v34";
       shareBtn.classList.toggle("hidden", !navigator.share);
 
       const statusMap = {
-        connected: "실시간 암호화 동기화 중",
+        connected: "Drive 동기화 중",
         syncing: "동기화 중...",
         offline: "오프라인 (연결 시 자동 동기화)",
-        error: "릴레이 재연결 대기 중",
+        error: lastSyncError ? `오류: ${lastSyncError}` : "동기화 오류",
+        login: "Google 연결 필요",
         local: "연결 준비 중"
       };
       badgeEl.textContent = statusMap[ui.syncStatus] || "동기화 설정됨";
+      document.getElementById("drive-sync-login")?.classList.toggle("hidden", ui.syncStatus !== "login");
     } else {
       activePanel.classList.add("hidden");
       setupPanel.classList.remove("hidden");
@@ -4198,41 +3830,24 @@ const APP_VERSION = "v34";
     });
 
     document.getElementById("sync-now-btn").addEventListener("click", async () => {
-      if (!syncCreds) {
-        await refreshSyncConnection();
+      if (!syncCreds) await refreshSyncConnection();
+      if (!syncCreds) return;
+      if (!hasDriveToken()) {
+        connectDriveSync();
         return;
       }
-      // 전체 재전송은 메시지 수십 개를 써서 ntfy 하루 한도를 빨리 소진한다.
-      // 받기 → 보내지 못한 메모 보내기 → 다른 기기에 ‘그 뒤 바뀐 것’ 요청 순으로 맞춘다.
-      setSyncStatus("syncing");
-      lastRelayFailure = "";
-      lastRelayError = null;
-      const previousMark = readSyncMark();
-      await pollRelayMessages();
-      await flushDirtyNotes();
-      const ok = !lastRelayFailure && await enqueueRelayEnvelope({
-        type: "hello",
-        from: state.deviceId,
-        ts: Date.now(),
-        since: previousMark ? previousMark - SYNC_MARK_MARGIN_MS : 0
-      });
-      if (ok) setSyncStatus("connected");
-      if (ok) {
-        showToast("동기화를 요청했습니다. 다른 기기가 열려 있으면 바뀐 메모가 곧 들어옵니다.");
-      } else if (lastRelayError && !lastRelayError.limited && navigator.onLine && !String(lastRelayError.message).startsWith("HTTP")) {
-        showToast("보내기가 실패해 원인을 확인하는 중입니다. 30초쯤 걸립니다…", { duration: 6000 });
-        showToast(await diagnoseRelay(), { duration: 60000 });
-      } else {
-        showToast(lastRelayFailure || "동기화 서버에 연결할 수 없습니다.", { duration: 8000 });
-      }
+      const ok = await driveSync({ force: true });
+      showToast(ok ? "Google Drive와 동기화했습니다." : (lastSyncError || "동기화하지 못했습니다."), { duration: ok ? 3000 : 8000 });
     });
+
+    document.getElementById("drive-sync-connect-btn").addEventListener("click", () => connectDriveSync());
 
     document.getElementById("disconnect-sync-btn").addEventListener("click", () => {
       settings.syncKey = "";
       saveSettings("syncKey");
       dirtyNoteIds.clear();
       saveDirtyIds();
-      closeEventSource();
+      stopDriveTimer();
       syncCreds = null;
       broadcastSettingsChange();
       setSyncStatus("local");
@@ -4287,7 +3902,7 @@ const APP_VERSION = "v34";
         const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed.notes) ? parsed.notes : null;
         if (!list) throw new Error("형식 오류");
         const { addedCount, updatedCount } = mergeNotesList(list);
-        if (syncCreds) pushFullSnapshot();
+        if (syncCreds) scheduleDriveSync(500);
         showToast(`가져오기 완료: 새 메모 ${addedCount}개, 업데이트 ${updatedCount}개`);
       } catch {
         showToast("올바른 my-memo JSON 백업 파일이 아닙니다.");
@@ -4300,10 +3915,7 @@ const APP_VERSION = "v34";
       input.value = settings.relayUrl;
       saveSettings("relayUrl");
       broadcastSettingsChange();
-      showToast(`릴레이 서버를 ${settings.relayUrl}로 저장했습니다.`);
-      if (settings.syncKey) {
-        await refreshSyncConnection();
-      }
+      showToast(`빠른 보내기 릴레이 서버를 ${settings.relayUrl}로 저장했습니다.`);
     });
 
     // Snapshot Import Confirm
@@ -4311,7 +3923,7 @@ const APP_VERSION = "v34";
       if (Array.isArray(ui.pendingSnapshotNotes)) {
         const { addedCount, updatedCount } = mergeNotesList(ui.pendingSnapshotNotes);
         ui.pendingSnapshotNotes = null;
-        if (syncCreds) pushFullSnapshot();
+        if (syncCreds) scheduleDriveSync(500);
         showToast(`병합 완료: 새 메모 ${addedCount}개, 업데이트 ${updatedCount}개`);
       }
       closeModal("snapshot-modal");
@@ -4362,7 +3974,7 @@ const APP_VERSION = "v34";
     });
     window.addEventListener("offline", () => {
       if (settings.syncKey) {
-        closeEventSource();
+        stopDriveTimer();
         setSyncStatus("offline");
       }
     });
@@ -4371,12 +3983,8 @@ const APP_VERSION = "v34";
         if (!syncCreds) {
           refreshSyncConnection();
         } else {
-          pollRelayMessages().finally(() => {
-            if (!eventSource || eventSource.readyState === EventSource.CLOSED) {
-              openRelayStream();
-            }
-            if (dirtyNoteIds.size > 0) flushDirtyNotes();
-          });
+          startDriveTimer();
+          driveSync();
         }
       }
     });

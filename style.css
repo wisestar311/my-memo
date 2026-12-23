@@ -284,6 +284,8 @@ button {
 
 .sync-pill[data-state="offline"] .sync-dot,
 .sync-pill[data-state="error"] .sync-dot,
+.sync-pill[data-state="login"] .sync-dot,
+.sync-dot[data-state="login"],
 .sync-dot[data-state="offline"],
 .sync-dot[data-state="error"] {
   background: var(--danger);
