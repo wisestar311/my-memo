@@ -1,7 +1,7 @@
 "use strict";
 
 // 앱 버전. 새 버전을 배포할 때 sw.js 의 VERSION(→ CACHE_NAME)과 같은 값으로 함께 올린다.
-const APP_VERSION = "v37";
+const APP_VERSION = "v38";
 
 (() => {
   // ===== Constants =====
@@ -1591,8 +1591,7 @@ const APP_VERSION = "v37";
   // 파일 하나 = 암호화한 조각 파일들(mmf1_…-<id>-<n>.bin) + 암호화한 목록 파일(mmf1_…-<id>.entry).
   // 목록 파일은 조각을 다 올린 뒤 마지막에 만들므로, 목록에 보이면 받을 수 있다.
   // Drive에는 자동 삭제가 없어, 목록을 읽을 때 보관 시간이 지난 파일을 앱이 지운다.
-  const QUICK_MAX_BYTES = 10 * 1024 * 1024;
-  const QUICK_CHUNK_BYTES = 1_900_000;
+  const QUICK_MAX_BYTES = 100 * 1024 * 1024;
   const QUICK_LIFETIME_MS = 24 * 60 * 60 * 1000;
   const QUICK_DELETE_MARGIN_MS = 10 * 60 * 1000; // 기기 시계 차이 여유
   const QUICK_FILE_RE = /^mmf1_[0-9a-f]{28}-/;
@@ -1619,8 +1618,28 @@ const APP_VERSION = "v37";
     return quick.creds;
   }
 
+  // 10MB 이하는 v37 이하 기기도 받을 수 있게 예전 크기를 쓴다. 큰 파일은 요청 수를 줄이려고 4MB로 나눈다
+  // (Drive multipart 업로드는 5MB 이하). 받는 쪽도 파일 크기로 같은 값을 계산한다.
+  function quickChunkBytes(size) {
+    return size <= 10 * 1024 * 1024 ? 1_900_000 : 4_000_000;
+  }
+
   function quickChunkCount(size) {
-    return Math.max(1, Math.ceil(size / QUICK_CHUNK_BYTES));
+    return Math.max(1, Math.ceil(size / quickChunkBytes(size)));
+  }
+
+  // 조각 하나의 일시적인 실패(연결 끊김·429·5xx)는 1초, 3초 뒤 다시 시도한다.
+  async function quickRetry(task, signal) {
+    for (const wait of [1000, 3000, 0]) {
+      try {
+        return await task();
+      } catch (error) {
+        const temporary = !error.login && (error.status ? error.status === 429 || error.status >= 500 : error instanceof TypeError);
+        if (!wait || !temporary || signal?.aborted) throw error;
+        await new Promise((resolve) => setTimeout(resolve, wait));
+        signal?.throwIfAborted();
+      }
+    }
   }
 
   function quickChunkAad(fileId, index) {
@@ -1807,13 +1826,14 @@ const APP_VERSION = "v37";
   async function sendQuickFile(file) {
     if (quick.sending || !settings.syncKey) return;
     if (file.size > QUICK_MAX_BYTES) {
-      quickStatus(`10MB까지 보낼 수 있어요. 이 파일은 ${formatFileSize(file.size)}예요.`);
+      quickStatus(`100MB까지 보낼 수 있어요. 이 파일은 ${formatFileSize(file.size)}예요.`);
       return;
     }
     const controller = new AbortController();
     const { signal } = controller;
     quick.sending = controller;
     const total = quickChunkCount(file.size);
+    const chunkBytes = quickChunkBytes(file.size);
     const bar = byId("quick-bar");
     bar.max = total;
     bar.value = 0;
@@ -1837,19 +1857,20 @@ const APP_VERSION = "v37";
       if (quick.noteId && state.notes[quick.noteId]) entry.noteId = quick.noteId;
       for (let index = 0; index < total; index++) {
         quickStatus(`보내는 중 ${index + 1}/${total} 조각`);
-        const plain = await file.slice(index * QUICK_CHUNK_BYTES, (index + 1) * QUICK_CHUNK_BYTES).arrayBuffer();
+        const plain = await file.slice(index * chunkBytes, (index + 1) * chunkBytes).arrayBuffer();
         const iv = crypto.getRandomValues(new Uint8Array(12));
         const cipher = await crypto.subtle.encrypt(
           { name: "AES-GCM", iv, additionalData: quickChunkAad(id, index) }, creds.key, plain);
         signal.throwIfAborted();
-        const part = await driveCreateFile(`${creds.topic}-${id}-${index}.bin`, "application/octet-stream", new Blob([iv, cipher]), { signal });
+        const part = await quickRetry(() => driveCreateFile(
+          `${creds.topic}-${id}-${index}.bin`, "application/octet-stream", new Blob([iv, cipher]), { signal }), signal);
         uploaded.push(part.id);
         bar.value = index + 1;
       }
       const body = await encryptPayload(creds.key, JSON.stringify(entry));
       signal.throwIfAborted();
       // 여기부터는 취소해도 끝까지 올린다(목록만 남고 조각이 지워지는 일을 막는다).
-      const posted = await driveCreateFile(`${creds.topic}-${id}.entry`, "text/plain", body);
+      const posted = await quickRetry(() => driveCreateFile(`${creds.topic}-${id}.entry`, "text/plain", body));
       const item = parseQuickItem(JSON.stringify(entry));
       if (item && quick.creds === creds) {
         quick.items.set(item.id, item);
@@ -1874,8 +1895,8 @@ const APP_VERSION = "v37";
       const blobs = [];
       for (let index = 0; index < item.parts.length; index++) {
         quickStatus(`받는 중 ${index + 1}/${item.parts.length} 조각`);
-        const res = await driveFetch(`${DRIVE_API}/${item.parts[index]}?alt=media`, { cache: "no-store" });
-        const data = new Uint8Array(await res.arrayBuffer());
+        const data = new Uint8Array(await quickRetry(async () =>
+          (await driveFetch(`${DRIVE_API}/${item.parts[index]}?alt=media`, { cache: "no-store" })).arrayBuffer()));
         const plain = await crypto.subtle.decrypt(
           { name: "AES-GCM", iv: data.subarray(0, 12), additionalData: quickChunkAad(item.id, index) },
           creds.key, data.subarray(12));
