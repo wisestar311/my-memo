@@ -2,7 +2,7 @@
 
 // 앱 버전. 새 버전을 배포할 때 app.js 의 APP_VERSION 과 같은 값으로 함께 올린다.
 // (app.js 가 이 파일을 받아 아래 VERSION 문자열을 읽고, 다르면 "새 버전" 안내를 띄운다)
-const VERSION = "v35";
+const VERSION = "v36";
 const CACHE_NAME = `my-memo-shell-${VERSION}`;
 const APP_SHELL = [
   "./",
@@ -54,7 +54,7 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET" || req.cache === "no-store" || req.headers.has("Authorization")) return;
 
   const url = new URL(req.url);
-  // Only cache same-origin app shell files; never intercept sync relay requests
+  // Only cache same-origin app shell files; never intercept Google requests
   if (url.origin !== self.location.origin) return;
 
   event.respondWith(

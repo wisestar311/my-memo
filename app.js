@@ -1,7 +1,7 @@
 "use strict";
 
 // 앱 버전. 새 버전을 배포할 때 sw.js 의 VERSION(→ CACHE_NAME)과 같은 값으로 함께 올린다.
-const APP_VERSION = "v35";
+const APP_VERSION = "v36";
 
 (() => {
   // ===== Constants =====
@@ -15,7 +15,6 @@ const APP_VERSION = "v35";
   const SETTINGS_KEY = "mymemo_settings_v1";
   const DIRTY_KEY = "mymemo_dirty_v1";
   const CHANNEL_NAME = "my-memo-local-sync-v1";
-  const DEFAULT_RELAY = "https://ntfy.sh";
   const COLORS = ["yellow", "pink", "mint", "sky", "lavender", "peach"];
   const COLOR_LABELS = {
     yellow: "노랑",
@@ -158,18 +157,6 @@ const APP_VERSION = "v35";
     return Boolean(window.crypto && window.crypto.subtle);
   }
 
-  function sanitizeRelayUrl(url) {
-    const trimmed = String(url || "").trim().replace(/\/+$/, "");
-    if (!trimmed) return DEFAULT_RELAY;
-    try {
-      const parsed = new URL(trimmed);
-      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return DEFAULT_RELAY;
-      return parsed.origin + parsed.pathname.replace(/\/+$/, "");
-    } catch {
-      return DEFAULT_RELAY;
-    }
-  }
-
   // ===== Storage =====
   function parseStoredState(raw) {
     const data = JSON.parse(raw);
@@ -271,7 +258,6 @@ const APP_VERSION = "v35";
   function loadSettings() {
     const defaults = {
       syncKey: "",
-      relayUrl: DEFAULT_RELAY,
       viewMode: "grid",
       theme: "auto",
       appScale: 100,
@@ -387,7 +373,7 @@ const APP_VERSION = "v35";
     applyDisplaySettings();
     applyWidgetFontScale();
     updateWidgetWindowSizeUI();
-    if (settings.syncKey !== previous.syncKey || settings.relayUrl !== previous.relayUrl) {
+    if (settings.syncKey !== previous.syncKey) {
       refreshSyncConnection();
     }
   }
@@ -1113,6 +1099,7 @@ const APP_VERSION = "v35";
         showToast("Google Drive 동기화를 연결했습니다.");
         startDriveTimer();
         driveSync({ force: true });
+        if (page === "files") refreshQuickList();
       },
       error_callback: () => showToast("Google 로그인 창이 닫혔거나 막혔습니다. 다시 눌러 주세요.")
     }).requestAccessToken();
@@ -1132,8 +1119,26 @@ const APP_VERSION = "v35";
       error.login = true;
       throw error;
     }
-    if (!res.ok) throw new Error(`Google Drive 요청 실패 (HTTP ${res.status})`);
+    if (!res.ok) {
+      const error = new Error(`Google Drive 요청 실패 (HTTP ${res.status})`);
+      error.status = res.status;
+      throw error;
+    }
     return res;
+  }
+
+  // 앱 전용 숨은 공간에 새 파일을 만든다(5MB 이하 multipart 업로드). content 는 문자열 또는 Blob.
+  async function driveCreateFile(name, mimeType, content, { fields = "id", signal } = {}) {
+    const boundary = `mymemo${randomId("b")}`;
+    const meta = JSON.stringify({ name, parents: ["appDataFolder"], mimeType });
+    const body = new Blob([
+      `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n`,
+      `--${boundary}\r\nContent-Type: ${mimeType}\r\n\r\n`, content, `\r\n--${boundary}--`
+    ]);
+    const res = await driveFetch(`${DRIVE_UPLOAD_API}?uploadType=multipart&fields=${fields}`, {
+      method: "POST", headers: { "Content-Type": `multipart/related; boundary=${boundary}` }, body, signal
+    });
+    return res.json();
   }
 
   function notesToRemoteMap(list) {
@@ -1191,21 +1196,11 @@ const APP_VERSION = "v35";
         const payload = { v: 1, savedAt: Date.now(), from: state.deviceId, notes: snapshot };
         if (configValid) payload.driveConfig = config;
         const cipher = await encryptPayload(syncCreds.aesKey, JSON.stringify(payload));
-        let res;
-        if (driveFile.id) {
-          res = await driveFetch(`${DRIVE_UPLOAD_API}/${driveFile.id}?uploadType=media&fields=id,version`, {
-            method: "PATCH", headers: { "Content-Type": "text/plain" }, body: cipher
-          });
-        } else {
-          const boundary = `mymemo${randomId("b")}`;
-          const meta = JSON.stringify({ name, parents: ["appDataFolder"], mimeType: "text/plain" });
-          const body = `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n` +
-            `--${boundary}\r\nContent-Type: text/plain\r\n\r\n${cipher}\r\n--${boundary}--`;
-          res = await driveFetch(`${DRIVE_UPLOAD_API}?uploadType=multipart&fields=id,version`, {
-            method: "POST", headers: { "Content-Type": `multipart/related; boundary=${boundary}` }, body
-          });
-        }
-        const saved = await res.json();
+        const saved = driveFile.id
+          ? await (await driveFetch(`${DRIVE_UPLOAD_API}/${driveFile.id}?uploadType=media&fields=id,version`, {
+              method: "PATCH", headers: { "Content-Type": "text/plain" }, body: cipher
+            })).json()
+          : await driveCreateFile(name, "text/plain", cipher, { fields: "id,version" });
         driveFile.id = saved.id;
         driveFile.version = saved.version;
         driveFile.remote = notesToRemoteMap(snapshot);
@@ -1265,7 +1260,8 @@ const APP_VERSION = "v35";
   function startDriveTimer() {
     if (driveSyncTimer) return;
     driveSyncTimer = setInterval(() => {
-      if (document.visibilityState === "visible" && syncCreds && hasDriveToken()) driveSync();
+      // 토큰이 만료됐어도 부른다. driveSyncOnce 가 ‘Google 연결 필요’로 바꿔 준다.
+      if (document.visibilityState === "visible" && syncCreds) driveSync();
     }, DRIVE_SYNC_INTERVAL_MS);
   }
 
@@ -1591,16 +1587,16 @@ const APP_VERSION = "v35";
   }
 
 
-  // ===== 빠른 파일 보내기 (ntfy 첨부, 저장 서버 없음) =====
-  // 메모 동기화 토픽과 별개인 파일 전용 토픽을 쓴다. 메모 동기화 스트림에는 아무것도 보내지 않는다.
+  // ===== 빠른 파일 보내기 (Google Drive 앱 전용 숨은 공간) =====
+  // 파일 하나 = 암호화한 조각 파일들(mmf1_…-<id>-<n>.bin) + 암호화한 목록 파일(mmf1_…-<id>.entry).
+  // 목록 파일은 조각을 다 올린 뒤 마지막에 만들므로, 목록에 보이면 받을 수 있다.
+  // Drive에는 자동 삭제가 없어, 목록을 읽을 때 보관 시간이 지난 파일을 앱이 지운다.
   const QUICK_MAX_BYTES = 10 * 1024 * 1024;
   const QUICK_CHUNK_BYTES = 1_900_000;
-  const QUICK_MESSAGE_LIMIT = 4096;
   const QUICK_LIFETIME_MS = 3 * 60 * 60 * 1000;
-  const QUICK_LIMIT_MESSAGE = "ntfy 무료 한도(파일당 약 2MB·하루 총량)를 넘었어요, 잠시 뒤 다시 시도하거나 더 작은 파일로 보내 주세요.";
-  const quick = { creds: null, items: new Map(), sending: null, loading: false, busyId: null, noteId: "" };
-
-  class QuickLimitError extends Error {}
+  const QUICK_DELETE_MARGIN_MS = 10 * 60 * 1000; // 기기 시계 차이 여유
+  const QUICK_FILE_RE = /^mmf1_[0-9a-f]{28}-/;
+  const quick = { creds: null, items: new Map(), seen: new Set(), sending: null, loading: false, busyId: null, noteId: "" };
 
   async function quickCredentials() {
     const normalized = normalizeSyncKey(settings.syncKey);
@@ -1619,6 +1615,7 @@ const APP_VERSION = "v35";
     );
     quick.creds = { normalized, topic: "mmf1_" + topicHex, key };
     quick.items.clear();
+    quick.seen.clear();
     return quick.creds;
   }
 
@@ -1660,32 +1657,45 @@ const APP_VERSION = "v35";
   }
 
   function quickErrorText(error, action) {
-    if (error instanceof QuickLimitError) return QUICK_LIMIT_MESSAGE;
+    if (error?.login) return `${action} 실패: Google 연결이 끊겼어요. 다시 연결해 주세요.`;
     if (error?.name === "OperationError") return `${action} 실패: 파일을 풀 수 없어요. 같은 동기화 코드인지 확인하세요.`;
     if (!navigator.onLine) return `${action} 실패: 인터넷 연결을 확인하세요.`;
+    if (error?.status === 403) return `${action} 실패: Google Drive 저장 공간이나 앱 권한을 확인하세요(HTTP 403).`;
     return `${action} 실패: ${error?.message || "알 수 없는 오류"}`;
   }
 
-  async function quickFetch(url, options) {
-    const res = await fetch(url, { cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer", ...options });
-    if (res.status === 413) throw new QuickLimitError();
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return res;
+  async function listQuickFiles() {
+    const files = [];
+    let pageToken = "";
+    do {
+      const res = await driveFetch(`${DRIVE_API}?spaces=appDataFolder&pageSize=1000&fields=nextPageToken,files(id,name,createdTime)` +
+        (pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ""), { cache: "no-store" });
+      const data = await res.json();
+      files.push(...(data.files || []));
+      pageToken = data.nextPageToken || "";
+    } while (pageToken);
+    return files.filter((f) => QUICK_FILE_RE.test(f.name));
   }
 
-  // 조각이 n개일 때의 목록 메시지 길이(암호화 후 base64 텍스트). URL 길이는 넉넉히 잡아 미리 계산한다.
-  function quickMessageLength(entry) {
-    const plain = new TextEncoder().encode(JSON.stringify(entry)).length;
-    return 3 + 16 + 1 + Math.ceil(((plain + 16) * 4) / 3);
+  // 이 앱이 만든 빠른 보내기 파일만 지운다. 실패해도 다음 목록 확인 때 다시 시도한다.
+  async function deleteQuickFiles(ids) {
+    for (const id of ids) {
+      try {
+        await driveFetch(`${DRIVE_API}/${id}`, { method: "DELETE" });
+      } catch { /* 이미 지워졌거나 연결 끊김 */ }
+    }
   }
 
   function renderQuickSend() {
     const connected = Boolean(settings.syncKey) && hasWebCrypto();
     byId("quick-locked").hidden = connected;
-    byId("quick-body").hidden = !connected;
+    const linked = connected && hasDriveToken();
+    byId("quick-login").hidden = !connected || linked;
+    byId("quick-body").hidden = !linked;
     if (!connected) {
       quick.sending?.abort();
       quick.items.clear();
+      quick.seen.clear();
       quick.creds = null;
       return;
     }
@@ -1738,17 +1748,16 @@ const APP_VERSION = "v35";
     }
   }
 
-  function parseQuickItem(text, messageId) {
+  function parseQuickItem(text) {
     const item = JSON.parse(text);
     const parts = item?.parts;
     if (item?.type !== "mmf1-file" || typeof item.name !== "string" || !item.name ||
         !Number.isSafeInteger(item.size) || item.size < 0 || item.size > QUICK_MAX_BYTES ||
         !Number.isFinite(item.expires) || typeof item.id !== "string" || !Array.isArray(parts) ||
         parts.length !== quickChunkCount(item.size) ||
-        !parts.every((url) => typeof url === "string" && /^https?:\/\//i.test(url))) return null;
+        !parts.every((id) => typeof id === "string" && /^[\w-]{5,200}$/.test(id))) return null;
     return {
       id: item.id,
-      messageId,
       name: item.name.replace(/[\\/]/g, "_").slice(0, 200),
       size: item.size,
       mime: typeof item.mime === "string" && item.mime ? item.mime : "application/octet-stream",
@@ -1762,7 +1771,7 @@ const APP_VERSION = "v35";
   }
 
   async function refreshQuickList({ quiet = false } = {}) {
-    if (!settings.syncKey || !hasWebCrypto() || quick.loading || !navigator.onLine) {
+    if (!settings.syncKey || !hasWebCrypto() || !hasDriveToken() || quick.loading || !navigator.onLine) {
       renderQuickSend();
       return;
     }
@@ -1771,22 +1780,21 @@ const APP_VERSION = "v35";
     if (!quiet && !quick.sending) quickStatus("받은 파일 확인 중…");
     try {
       const creds = await quickCredentials();
-      const relay = sanitizeRelayUrl(settings.relayUrl);
-      const res = await quickFetch(`${relay}/${creds.topic}/json?poll=1&since=all`);
-      const lines = (await res.text()).split("\n").filter(Boolean);
-      if (quick.creds !== creds) return;
-      for (const line of lines) {
+      const files = await listQuickFiles();
+      const isOld = (f) => Date.parse(f.createdTime) + QUICK_LIFETIME_MS + QUICK_DELETE_MARGIN_MS < Date.now();
+      for (const f of files) {
+        if (isOld(f) || quick.seen.has(f.id) || !f.name.startsWith(`${creds.topic}-`) || !f.name.endsWith(".entry")) continue;
+        const text = await (await driveFetch(`${DRIVE_API}/${f.id}?alt=media`, { cache: "no-store" })).text();
+        if (quick.creds !== creds) return;
+        quick.seen.add(f.id);
         try {
-          const msg = JSON.parse(line);
-          // 첨부만 있는 메시지(조각 업로드)는 목록이 아니다.
-          if (msg?.event !== "message" || msg.attachment || typeof msg.message !== "string") continue;
-          if ([...quick.items.values()].some((it) => it.messageId === msg.id)) continue;
-          const item = parseQuickItem(await decryptPayload(creds.key, msg.message.trim()), msg.id);
+          const item = parseQuickItem(await decryptPayload(creds.key, text.trim()));
           if (item) quick.items.set(item.id, item);
         } catch {
           // 복호화 실패·형식 오류는 조용히 무시한다.
         }
       }
+      deleteQuickFiles(files.filter(isOld).map((f) => f.id));
       if (!quiet && !quick.sending) quickStatus("");
     } catch (error) {
       if (!quick.sending) quickStatus(quickErrorText(error, "목록 확인"));
@@ -1810,9 +1818,9 @@ const APP_VERSION = "v35";
     bar.max = total;
     bar.value = 0;
     renderQuickSend();
+    const uploaded = [];
     try {
       const creds = await quickCredentials();
-      const relay = sanitizeRelayUrl(settings.relayUrl);
       const id = randomId("f");
       const entry = {
         type: "mmf1-file",
@@ -1820,20 +1828,13 @@ const APP_VERSION = "v35";
         name: file.name || "파일",
         size: file.size,
         mime: file.type || "application/octet-stream",
-        parts: [],
-        expires: 0,
+        parts: uploaded,
+        expires: Math.floor((Date.now() + QUICK_LIFETIME_MS) / 1000),
         device: quickDeviceName(),
         deviceId: state.deviceId,
         sentAt: Date.now()
       };
       if (quick.noteId && state.notes[quick.noteId]) entry.noteId = quick.noteId;
-      const guessUrl = `${relay}/file/${"x".repeat(16)}.bin`;
-      if (quickMessageLength({ ...entry, parts: Array(total).fill(guessUrl), expires: 9999999999 }) >= QUICK_MESSAGE_LIMIT) {
-        quickStatus("조각이 너무 많거나 이름이 너무 길어 보낼 수 없어요. 더 작은 파일로 보내 주세요.");
-        return;
-      }
-
-      let expires = Infinity;
       for (let index = 0; index < total; index++) {
         quickStatus(`보내는 중 ${index + 1}/${total} 조각`);
         const plain = await file.slice(index * QUICK_CHUNK_BYTES, (index + 1) * QUICK_CHUNK_BYTES).arrayBuffer();
@@ -1841,32 +1842,23 @@ const APP_VERSION = "v35";
         const cipher = await crypto.subtle.encrypt(
           { name: "AES-GCM", iv, additionalData: quickChunkAad(id, index) }, creds.key, plain);
         signal.throwIfAborted();
-        const res = await quickFetch(`${relay}/${creds.topic}`, {
-          method: "PUT",
-          headers: { Filename: `${id}-${index}.bin` },
-          body: new Blob([iv, cipher]),
-          signal
-        });
-        const attachment = (await res.json())?.attachment;
-        if (!attachment?.url) throw new Error("릴레이가 첨부 주소를 돌려주지 않았어요.");
-        entry.parts.push(attachment.url);
-        expires = Math.min(expires, Number(attachment.expires) || Math.floor((Date.now() + QUICK_LIFETIME_MS) / 1000));
+        const part = await driveCreateFile(`${creds.topic}-${id}-${index}.bin`, "application/octet-stream", new Blob([iv, cipher]), { signal });
+        uploaded.push(part.id);
         bar.value = index + 1;
       }
-      entry.expires = expires;
-
       const body = await encryptPayload(creds.key, JSON.stringify(entry));
-      if (new TextEncoder().encode(body).length >= QUICK_MESSAGE_LIMIT) {
-        throw new Error("목록 항목이 4096바이트를 넘어요. 더 작은 파일로 보내 주세요.");
-      }
       signal.throwIfAborted();
-      const res = await quickFetch(`${relay}/${creds.topic}`, { method: "POST", body, signal });
-      const posted = await res.json().catch(() => null);
-      const item = parseQuickItem(JSON.stringify(entry), posted?.id || "");
-      if (item && quick.creds === creds) quick.items.set(item.id, item);
-      quickStatus(`${entry.name}을(를) 보냈어요. ${formatRemaining(expires * 1000 - Date.now())}.`);
+      // 여기부터는 취소해도 끝까지 올린다(목록만 남고 조각이 지워지는 일을 막는다).
+      const posted = await driveCreateFile(`${creds.topic}-${id}.entry`, "text/plain", body);
+      const item = parseQuickItem(JSON.stringify(entry));
+      if (item && quick.creds === creds) {
+        quick.items.set(item.id, item);
+        quick.seen.add(posted.id);
+      }
+      quickStatus(`${entry.name}을(를) 보냈어요. ${formatRemaining(entry.expires * 1000 - Date.now())}.`);
     } catch (error) {
       quickStatus(signal.aborted ? "보내기를 취소했어요." : quickErrorText(error, "보내기"));
+      deleteQuickFiles([...uploaded]);
     } finally {
       if (quick.sending === controller) quick.sending = null;
       renderQuickSend();
@@ -1882,7 +1874,7 @@ const APP_VERSION = "v35";
       const blobs = [];
       for (let index = 0; index < item.parts.length; index++) {
         quickStatus(`받는 중 ${index + 1}/${item.parts.length} 조각`);
-        const res = await quickFetch(item.parts[index]);
+        const res = await driveFetch(`${DRIVE_API}/${item.parts[index]}?alt=media`, { cache: "no-store" });
         const data = new Uint8Array(await res.arrayBuffer());
         const plain = await crypto.subtle.decrypt(
           { name: "AES-GCM", iv: data.subarray(0, 12), additionalData: quickChunkAad(item.id, index) },
@@ -1903,10 +1895,10 @@ const APP_VERSION = "v35";
       setTimeout(() => URL.revokeObjectURL(link.href), 60000);
       quickStatus(`${item.name} 저장을 요청했어요.`);
     } catch (error) {
-      quickStatus(error?.message === "HTTP 404" ? "파일이 이미 사라졌어요." : quickErrorText(error, "받기"));
+      quickStatus(error?.status === 404 ? "파일이 이미 사라졌어요." : quickErrorText(error, "받기"));
     } finally {
       quick.busyId = null;
-      renderQuickList();
+      renderQuickSend();
     }
   }
 
@@ -1938,6 +1930,7 @@ const APP_VERSION = "v35";
     };
     byId("quick-cancel").onclick = () => quick.sending?.abort();
     byId("quick-refresh").onclick = () => refreshQuickList();
+    byId("quick-connect-btn").onclick = () => connectDriveSync();
     function pollQuickList() {
       if (page === "files" && !document.hidden) refreshQuickList({ quiet: true });
     }
@@ -3551,12 +3544,10 @@ const APP_VERSION = "v35";
     const lastTimeEl = document.getElementById("sync-last-time");
     const badgeEl = document.getElementById("sync-modal-badge");
     const shareBtn = document.getElementById("share-invite-btn");
-    const relayInput = document.getElementById("relay-url-input");
 
     if (!activePanel) return;
 
     cryptoWarn.classList.toggle("hidden", hasWebCrypto());
-    relayInput.value = settings.relayUrl || DEFAULT_RELAY;
 
     if (settings.syncKey) {
       activePanel.classList.remove("hidden");
@@ -3907,15 +3898,6 @@ const APP_VERSION = "v35";
       } catch {
         showToast("올바른 my-memo JSON 백업 파일이 아닙니다.");
       }
-    });
-
-    document.getElementById("save-relay-btn").addEventListener("click", async () => {
-      const input = document.getElementById("relay-url-input");
-      settings.relayUrl = sanitizeRelayUrl(input.value);
-      input.value = settings.relayUrl;
-      saveSettings("relayUrl");
-      broadcastSettingsChange();
-      showToast(`빠른 보내기 릴레이 서버를 ${settings.relayUrl}로 저장했습니다.`);
     });
 
     // Snapshot Import Confirm
