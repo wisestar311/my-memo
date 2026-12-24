@@ -1,7 +1,7 @@
 "use strict";
 
 // 앱 버전. 새 버전을 배포할 때 sw.js 의 VERSION(→ CACHE_NAME)과 같은 값으로 함께 올린다.
-const APP_VERSION = "v36";
+const APP_VERSION = "v37";
 
 (() => {
   // ===== Constants =====
@@ -1593,7 +1593,7 @@ const APP_VERSION = "v36";
   // Drive에는 자동 삭제가 없어, 목록을 읽을 때 보관 시간이 지난 파일을 앱이 지운다.
   const QUICK_MAX_BYTES = 10 * 1024 * 1024;
   const QUICK_CHUNK_BYTES = 1_900_000;
-  const QUICK_LIFETIME_MS = 3 * 60 * 60 * 1000;
+  const QUICK_LIFETIME_MS = 24 * 60 * 60 * 1000;
   const QUICK_DELETE_MARGIN_MS = 10 * 60 * 1000; // 기기 시계 차이 여유
   const QUICK_FILE_RE = /^mmf1_[0-9a-f]{28}-/;
   const quick = { creds: null, items: new Map(), seen: new Set(), sending: null, loading: false, busyId: null, noteId: "" };
@@ -1743,7 +1743,7 @@ const APP_VERSION = "v36";
     if (!items.length && !quick.loading && !quick.sending) {
       const empty = document.createElement("li");
       empty.className = "quick-empty";
-      empty.textContent = "받은 파일이 없어요. 다른 기기에서 보낸 파일이 여기에 3시간 동안 보여요.";
+      empty.textContent = "받은 파일이 없어요. 다른 기기에서 보낸 파일이 여기에 24시간 동안 보여요.";
       list.append(empty);
     }
   }
