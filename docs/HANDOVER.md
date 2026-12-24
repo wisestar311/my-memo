@@ -4,23 +4,23 @@
 >
 > 작업할 때마다: ① 열린 일 표의 상태를 고치고, ② 해결된 항목은 ‘해결된 일’로 옮기고, ③ 변경 이력 맨 위에 새 버전 섹션을 추가하고, ④ 앱 버전이 바뀌면 [버전 기록](../CHANGELOG.md)에도 사용자 관점으로 적는다.
 
-## 현재 상태 (v35, 2026-12-22 기준)
+## 현재 상태 (v36, 2026-12-24 기준)
 
 | 항목 | 내용 |
 |---|---|
 | 형태 | GitHub Pages에 그대로 올리는 정적 웹앱. 빌드 도구·npm·외부 CDN 없음. 경로는 모두 상대 경로 |
 | 주소 | https://wisestar311.github.io/my-memo/ |
 | 파일 | `index.html`(세 탭·위젯·모달) · `style.css`(테마 변수·포스트잇·반응형. 맨 끝 ‘v23 화면 디자인’ 절이 현재 화면 구성을 정한다) · `app.js`(즉시 실행 함수 하나에 저장→테마·설정→메모 CRUD→E2EE·Google Drive 동기화(v35)→스냅샷→렌더링·탭→체크리스트→위젯·PiP→이벤트→서비스 워커·버전 확인→`init`) · `drive-upload.js`(Google Drive 업로드) · `sw.js`(앱 셸 캐시) · `manifest.json` |
-| 버전 | `app.js`의 `APP_VERSION`과 `sw.js`의 `VERSION`을 항상 같이 올린다. 현재 둘 다 `v35` |
-| 브라우저 저장 키 | `mymemo_data_v1`(메모·체크리스트·휴지통), `mymemo_settings_v1`(기기별 설정), `mymemo_dirty_v1`(동기화 전송 대기열), `mymemo_body_height_v1:<메모ID>`(본문 높이, 동기화 제외), `mymemo_drive_token_v1`(메모 동기화용 Google 접근 토큰·만료 시각·클라이언트 ID, v35. 약 1시간 유효), `mymemo_pinned_widget`, `mymemo_sw_reload_at`(sessionStorage), `drive-public-client`·`drive-public-picker-key`·`drive-public-updated`(Google 앱 설정과 저장 시각, 기기 간 동기화됨). Drive 세션은 탭의 sessionStorage에 만료 시각과 함께 보관 |
-| 외부 서비스 | ⓪ **메모 동기화(v35~): Google Drive `appDataFolder`**(범위 `drive.appdata`). 같은 Google 계정의 앱 전용 숨은 공간에 `mymemo-<주제>.json` 파일 하나(동기화 코드로 AES-256-GCM 암호화한 전체 메모 + Google 앱 설정). 앱이 보이는 동안 30초마다, 편집 3초 뒤 버전 확인→바뀌었으면 받아 병합→원격보다 새 메모가 있으면 전체 업로드 ① ntfy 릴레이(기본 `https://ntfy.sh`): **v35부터 빠른 보내기만**. 2026-12-22 확인: ntfy.sh 앞단(`ntlb`)이 Origin/Referer/`Sec-Fetch-Site: cross-site`가 붙은 보내기를 403 `{"code":40399,"error":"blocked"}`로 막아 웹앱에서는 보낼 수 없음(받기는 됨). 무료 한도 파일당 약 2MB, 3시간 보관. 인터넷 주소(IP)마다 요청 수·하루 메시지 수 제한이 있어 같은 와이파이의 기기들이 한도를 함께 쓴다. 넘으면 HTTP 429. 거절이 반복되면 ntfy.sh가 그 IP를 방화벽(fail2ban)으로 1시간, 재범 시 최대 4시간 차단한다(공식 문서). 차단 중에는 HTTP 응답 없이 연결 자체가 실패한다 ② Google Identity(`accounts.google.com/gsi/client`)와 Drive API: 오래 보관 → Google Drive 업로드, `drive.file` 범위 (별도 API 저장소는 v23에서 삭제) |
+| 버전 | `app.js`의 `APP_VERSION`과 `sw.js`의 `VERSION`을 항상 같이 올린다. 현재 둘 다 `v36` |
+| 브라우저 저장 키 | `mymemo_data_v1`(메모·체크리스트·휴지통), `mymemo_settings_v1`(기기별 설정), `mymemo_dirty_v1`(동기화 전송 대기열), `mymemo_body_height_v1:<메모ID>`(본문 높이, 동기화 제외), `mymemo_drive_token_v1`(메모 동기화·빠른 보내기용 Google 접근 토큰·만료 시각·클라이언트 ID, v35. 약 1시간 유효), `mymemo_pinned_widget`, `mymemo_sw_reload_at`(sessionStorage), `drive-public-client`·`drive-public-picker-key`·`drive-public-updated`(Google 앱 설정과 저장 시각, 기기 간 동기화됨). Drive 세션은 탭의 sessionStorage에 만료 시각과 함께 보관 |
+| 외부 서비스 | ⓪ **메모 동기화(v35~): Google Drive `appDataFolder`**(범위 `drive.appdata`). 같은 Google 계정의 앱 전용 숨은 공간에 `mymemo-<주제>.json` 파일 하나(동기화 코드로 AES-256-GCM 암호화한 전체 메모 + Google 앱 설정). 앱이 보이는 동안 30초마다, 편집 3초 뒤 버전 확인→바뀌었으면 받아 병합→원격보다 새 메모가 있으면 전체 업로드 ① **빠른 보내기(v36~)도 같은 `appDataFolder`**: 조각 `mmf1_<주제>-<id>-<n>.bin`과 목록 `mmf1_<주제>-<id>.entry`(모두 암호화). Drive에는 자동 삭제가 없어, 목록을 읽을 때 3시간 10분 지난 `mmf1_` 파일을 앱이 지운다. ntfy.sh는 더 이상 쓰지 않는다(웹앱 보내기를 403으로 차단, 2026-12-22 확인) ② Google Identity(`accounts.google.com/gsi/client`)와 Drive API: 오래 보관 → Google Drive 업로드, `drive.file` 범위 (별도 API 저장소는 v23에서 삭제) |
 | 사용법 문서 | `README.md`(전체), `docs/USER_GUIDE.md`(요약) |
-| 배포 | v34까지 main 머지·Pages 배포 완료(PR #25~#36). v35는 브랜치 `claude/drive-sync` → main 머지 |
+| 배포 | v34까지 main 머지·Pages 배포 완료(PR #25~#36). v35는 PR #37. v36은 브랜치 `claude/quick-send-drive` → main 머지 |
 
 ### 보안에 관한 판단
 
 - **Drive 접근 토큰을 sessionStorage에 두는 것**: 같은 페이지에서 실행되는 스크립트는 토큰을 읽을 수 있다(XSS 위험). 다음 이유로 받아들일 만하다고 판단했다. 앱은 외부 라이브러리를 쓰지 않고, 사용자 입력은 `textContent`로 넣는다. 토큰은 탭을 닫으면 사라지며 약 1시간 뒤 만료된다. 범위가 `drive.file`이라 앱이 만든 파일만 다룬다. **예외**: Google 로그인 스크립트(`gsi/client`)는 외부에서 불러오는 유일한 스크립트이므로, Google이 이 스크립트를 바꾸면 페이지 전체에 영향을 줄 수 있다. Drive 기능을 쓰는 한 피할 수 없다.
-- 메모 동기화 코드와 빠른 보내기 키는 브라우저 밖으로 나가지 않는다. 릴레이와 Google Drive는 암호문만 본다.
+- 메모 동기화 코드와 빠른 보내기 키는 브라우저 밖으로 나가지 않는다. Google Drive는 암호문만 본다.
 - v35 메모 동기화용 Google 접근 토큰은 **localStorage**에 둔다(앱을 다시 열어도 1시간 안에는 다시 로그인하지 않도록). 범위가 `drive.appdata`라 이 앱의 숨은 공간만 접근하고, 약 1시간 뒤 만료된다. 서버가 없어 갱신 토큰은 쓸 수 없으므로 만료 뒤에는 사용자가 ‘Google 계정으로 동기화 연결’을 다시 눌러야 한다.
 - v24부터 Google 앱 설정(OAuth 클라이언트 ID·Picker API 키)을 같은 암호화 채널로 다른 기기에 보낸다. 두 값은 웹 페이지에 원래 공개되는 식별자라 비밀번호급은 아니지만, 동기화 코드를 아는 사람은 받을 수 있다. 액세스 토큰은 보내지 않는다.
 
@@ -33,15 +33,15 @@
 | 5 | 저장 공간 부족 시 경고가 실제로 뜨는지 | v16 | 실기기 검증 | 미확인 |
 | 6 | 접힌 묶음이 있는 목록에서 끌어 옮기기, 위젯 체크리스트가 스크롤된 상태에서 끌 때 위치 오차 | v12 | 실기기 검증 | 미확인 |
 | 7 | 설치형 앱에서 상단 ‘📌 위젯으로’ 버튼이 다시 보이는지(v22에서 CSS 숨김 해제) | v22 | 실기기 검증 | 미확인 |
-| 8 | v35 배포 후 모든 기기를 v35로 새로고침. v34 이하는 ntfy로만 동기화해 v35 기기와 메모를 주고받지 못한다 | v35 | 배포 | 대기 |
+| 8 | v36 배포 후 모든 기기를 v36으로 새로고침. v35 이하는 빠른 보내기를 ntfy로 하므로 v36과 파일을 주고받지 못하고, v34 이하는 ntfy로만 동기화해 v35 기기와 메모를 주고받지 못한다 | v35 | 배포 | 대기 |
 | 20 | **v35 Google Drive 동기화 실기기 확인**: ① Google Cloud 콘솔에서 Drive API 사용 설정, OAuth 동의 화면에 `.../auth/drive.appdata` 범위 허용(테스트 모드면 사용자 계정이 테스트 사용자에 있어야 함), 승인된 JavaScript 원본 `https://wisestar311.github.io` ② 기기마다 웹 클라이언트 ID 저장 → 동기화 창 ‘Google 계정으로 동기화 연결’ ③ 두 기기 간 메모·삭제 전달 ④ 1시간 뒤 ‘Google 연결 필요’ 표시와 재연결 ⑤ iOS 설치형 앱에서 로그인 팝업이 열리는지 | v35 | 실기기 검증 | 미확인 |
-| 21 | 빠른 보내기도 ntfy.sh로 보내므로 같은 403 차단으로 동작하지 않음. 개인 ntfy 서버 주소를 쓰거나 Drive로 옮길지 결정 필요 | v35 | 결정 | 대기 |
+| 21 | 실제 Google 계정으로 빠른 보내기: 두 기기 간 업로드·다운로드, iOS Safari 파일 저장, 3시간 뒤 정리 | v36 | 실기기 검증 | 미확인 |
 | 10 | 실제 Google 계정으로: 설정 저장 → 다른 기기에 자동 입력 → 연결, 끌어다 놓기로 여러 파일 업로드, 오래 보관을 펼칠 때 폴더 새 탭(설치형 앱·iOS에서 앱을 떠나는지) | v24 | 실기기 검증 | 미확인 |
 | 9 | v23 새 디자인을 iPhone·iPad Safari에서 확인: 테이프 위치, 본문 공책 줄과 글줄 정렬, 체크리스트 선택 제목, 360px 이하 탭 줄. `color-mix`·`:has`·개별 `rotate`/`translate` 속성은 Safari 16.2 이상 필요 | v23 | 실기기 검증 | 미확인 |
 
 ### 알려진 제약 (고치지 않기로 한 것)
 
-- 빠른 보내기를 취소·실패해도 이미 올린 조각은 릴레이에 암호화된 채로 3시간 남는다. 개인 ntfy 서버의 첨부 URL이 아주 길면 목록 크기 사전 계산보다 커져 조각을 다 올린 뒤 거절될 수 있다.
+- 빠른 보내기 파일은 3시간 뒤 목록에서 사라지지만, 어느 기기에서든 파일 동기화 탭을 다시 열 때까지 Drive 용량을 차지한다(서버가 없어 앱이 지운다).
 - 휴지통: 어느 기기에도 남지 않은 옛 본문은 재구성할 수 없다(‘원본 없음’ 표시).
 - v11 이하 기기와 동기화하면 그쪽에서 편집할 때 체크리스트 `indent`가 빠진다. 그 기기를 새로고침하면 해결된다.
 
@@ -68,6 +68,15 @@
 | 위젯 안내 모달을 본 화면에서 열 수 없음(`#widget-guide-btn`·`#back-to-widget-btn`을 CSS가 항상 숨김) | 2026-12-14 검토 | v22에서 수정 | 안내는 **화면 설정 → ⧉ 위젯·앱 설치 안내**로 이동(상단에 두면 375px 화면에서 상단 줄이 한 줄 늘어남). ‘위젯으로’ 버튼은 설치형 앱에서만 보이도록 기존 JS 규칙을 되살림 |
 
 ## 변경 이력 (최신순)
+
+### v36 · 빠른 보내기도 Google Drive로 (2026-12-24)
+
+- 사용자 결정: 빠른 보내기도 Drive로. `quickFetch`·ntfy 첨부를 없애고 `driveCreateFile()`(메모 동기화와 공용)·`driveFetch()`를 쓴다. 10MB·1.9MB 조각·3시간·암호화 방식은 그대로. ntfy 메시지 4096바이트 제한 검사는 필요 없어 삭제.
+- 목록 파일은 조각을 다 올린 뒤 만든다. 취소·실패하면 올린 조각을 지운다. 읽은 목록 파일은 `quick.seen`으로 다시 받지 않는다.
+- Google 토큰이 없으면 빠른 보내기 자리에 ‘Google 계정으로 연결’ 버튼을 보인다.
+- **v35 버그 수정**: 토큰이 시간으로 만료되면 30초 타이머가 건너뛰어 상단이 ‘Drive 동기화’로 남던 문제. 타이머는 항상 `driveSync()`를 부르고 `driveSyncOnce`가 ‘Google 연결 필요’로 바꾼다.
+- `relayUrl` 설정·`sanitizeRelayUrl`·동기화 창의 ‘고급 설정’ 삭제.
+- 검증(모의 Drive, 두 기기): 4.5MB 보내기·받기 바이트 일치, 빈 파일, 10MB 초과, 취소, 전송 중 403, 다른 동기화 코드, 만료 정리(메모 파일은 유지), 404, 401, 토큰 시간 만료, ntfy 요청 0건. 메모 동기화·본 화면·위젯 재확인.
 
 ### v35 · 메모 동기화를 Google Drive로 교체 (2026-12-22)
 
