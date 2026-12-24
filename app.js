@@ -1,7 +1,7 @@
 "use strict";
 
 // 앱 버전. 새 버전을 배포할 때 sw.js 의 VERSION(→ CACHE_NAME)과 같은 값으로 함께 올린다.
-const APP_VERSION = "v38";
+const APP_VERSION = "v39";
 
 (() => {
   // ===== Constants =====
@@ -1007,6 +1007,7 @@ const APP_VERSION = "v38";
   let driveSyncRunning = null;
   let driveSyncAgain = false;
   let lastSyncError = "";
+  let lastSyncErrorLink = "";
   let gisLoading = null;
 
   function setSyncStatus(status, labelOverride = null) {
@@ -1095,6 +1096,10 @@ const APP_VERSION = "v38";
           showToast("Google 계정 승인이 필요합니다.");
           return;
         }
+        if (!google.accounts.oauth2.hasGrantedAllScopes(r, DRIVE_SYNC_SCOPE)) {
+          showToast("Drive 앱 데이터 권한이 허용되지 않았습니다. 다시 눌러 권한에 체크해 주세요.", { duration: 8000 });
+          return;
+        }
         saveDriveToken(r.access_token, r.expires_in, client);
         showToast("Google Drive 동기화를 연결했습니다.");
         startDriveTimer();
@@ -1103,6 +1108,35 @@ const APP_VERSION = "v38";
       },
       error_callback: () => showToast("Google 로그인 창이 닫혔거나 막혔습니다. 다시 눌러 주세요.")
     }).requestAccessToken();
+  }
+
+  // Google이 403 등과 함께 보내는 이유를 읽어, 사용자가 할 일로 바꾼다.
+  // 모르는 이유는 Google이 보낸 코드와 문구를 그대로 보여 준다(추측하지 않는다).
+  async function driveError(res) {
+    let info = {};
+    try { info = (await res.json()).error || {}; } catch { /* 본문이 JSON이 아님 */ }
+    const reasons = [...(info.errors || []), ...(info.details || [])].map((x) => x?.reason).filter(Boolean);
+    const has = (...names) => names.some((n) => reasons.includes(n));
+    const error = new Error();
+    error.status = res.status;
+    error.reasons = reasons;
+    if (has("accessNotConfigured", "SERVICE_DISABLED")) {
+      const project = /^\d+/.exec(readDriveConfig().client)?.[0] || "";
+      error.message = "Google Cloud 프로젝트에서 Google Drive API가 꺼져 있습니다. 아래 버튼으로 열어 ‘사용’을 누르고 몇 분 뒤 다시 시도하세요.";
+      error.link = `https://console.cloud.google.com/apis/library/drive.googleapis.com?project=${project}`;
+    } else if (has("insufficientPermissions", "ACCESS_TOKEN_SCOPE_INSUFFICIENT", "insufficientScopes")) {
+      error.message = "Google 로그인에서 Drive 앱 데이터 권한을 받지 못했습니다. 다시 연결하면서 권한을 허용해 주세요.";
+      error.login = true;
+    } else if (has("storageQuotaExceeded")) {
+      error.message = "Google Drive 저장 공간이 가득 찼습니다.";
+    } else if (has("rateLimitExceeded", "userRateLimitExceeded")) {
+      error.message = "Google 요청 한도를 잠시 넘었습니다. 조금 뒤 자동으로 다시 시도합니다.";
+      error.temporary = true;
+    } else {
+      const detail = [reasons.join(", "), String(info.message || "").slice(0, 200)].filter(Boolean).join(" · ");
+      error.message = `Google Drive 요청 실패 (HTTP ${res.status}${detail ? `: ${detail}` : ""})`;
+    }
+    return error;
   }
 
   async function driveFetch(url, options = {}) {
@@ -1120,8 +1154,8 @@ const APP_VERSION = "v38";
       throw error;
     }
     if (!res.ok) {
-      const error = new Error(`Google Drive 요청 실패 (HTTP ${res.status})`);
-      error.status = res.status;
+      const error = await driveError(res);
+      if (error.login) clearDriveToken();
       throw error;
     }
     return res;
@@ -1215,13 +1249,15 @@ const APP_VERSION = "v38";
       }
 
       lastSyncError = "";
+      lastSyncErrorLink = "";
       ui.lastSyncAt = Date.now();
       setSyncStatus("connected");
       return true;
     } catch (error) {
+      lastSyncErrorLink = error.link || "";
       if (error.login) {
-        setSyncStatus("login");
         lastSyncError = error.message;
+        setSyncStatus("login");
       } else {
         lastSyncError = navigator.onLine ? (error.message || "동기화 실패") : "인터넷에 연결되어 있지 않습니다.";
         setSyncStatus(navigator.onLine ? "error" : "offline");
@@ -1634,7 +1670,7 @@ const APP_VERSION = "v38";
       try {
         return await task();
       } catch (error) {
-        const temporary = !error.login && (error.status ? error.status === 429 || error.status >= 500 : error instanceof TypeError);
+        const temporary = !error.login && (error.status ? error.temporary || error.status === 429 || error.status >= 500 : error instanceof TypeError);
         if (!wait || !temporary || signal?.aborted) throw error;
         await new Promise((resolve) => setTimeout(resolve, wait));
         signal?.throwIfAborted();
@@ -1676,10 +1712,9 @@ const APP_VERSION = "v38";
   }
 
   function quickErrorText(error, action) {
-    if (error?.login) return `${action} 실패: Google 연결이 끊겼어요. 다시 연결해 주세요.`;
+    if (error?.login) return `${action} 실패: ${error.message}`;
     if (error?.name === "OperationError") return `${action} 실패: 파일을 풀 수 없어요. 같은 동기화 코드인지 확인하세요.`;
     if (!navigator.onLine) return `${action} 실패: 인터넷 연결을 확인하세요.`;
-    if (error?.status === 403) return `${action} 실패: Google Drive 저장 공간이나 앱 권한을 확인하세요(HTTP 403).`;
     return `${action} 실패: ${error?.message || "알 수 없는 오류"}`;
   }
 
@@ -3581,12 +3616,20 @@ const APP_VERSION = "v38";
         connected: "Drive 동기화 중",
         syncing: "동기화 중...",
         offline: "오프라인 (연결 시 자동 동기화)",
-        error: lastSyncError ? `오류: ${lastSyncError}` : "동기화 오류",
+        error: "동기화 오류",
         login: "Google 연결 필요",
         local: "연결 준비 중"
       };
       badgeEl.textContent = statusMap[ui.syncStatus] || "동기화 설정됨";
       document.getElementById("drive-sync-login")?.classList.toggle("hidden", ui.syncStatus !== "login");
+      // 다시 시도하는 동안(syncing)에는 그대로 두어 깜빡이지 않게 한다.
+      if (ui.syncStatus !== "syncing") {
+        document.getElementById("drive-sync-error").classList.toggle("hidden", ui.syncStatus !== "error" || !lastSyncError);
+        document.getElementById("drive-sync-error-text").textContent = lastSyncError;
+        const link = document.getElementById("drive-sync-error-link");
+        link.classList.toggle("hidden", !lastSyncErrorLink);
+        if (lastSyncErrorLink) link.href = lastSyncErrorLink;
+      }
     } else {
       activePanel.classList.add("hidden");
       setupPanel.classList.remove("hidden");
