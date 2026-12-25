@@ -1,7 +1,7 @@
 "use strict";
 
 // 앱 버전. 새 버전을 배포할 때 sw.js 의 VERSION(→ CACHE_NAME)과 같은 값으로 함께 올린다.
-const APP_VERSION = "v40";
+const APP_VERSION = "v41";
 
 (() => {
   // ===== Constants =====
@@ -998,8 +998,9 @@ const APP_VERSION = "v40";
   // - Google 접근 토큰은 약 1시간 유효하다. ‘로그인 유지’를 설정하면(아래) 갱신 토큰으로 자동으로 새로 받고,
   //   설정하지 않았으면 만료될 때마다 사용자가 다시 연결해야 한다.
   const DRIVE_SYNC_SCOPE = "https://www.googleapis.com/auth/drive.appdata";
+  const DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"; // ‘오래 보관’ 폴더 업로드(drive-upload.js)
   const DRIVE_TOKEN_KEY = "mymemo_drive_token_v1";
-  // 로그인 유지: { client, secret, refresh, updatedAt }. refresh 가 비어 있으면 끊긴 상태(보안 비밀만 남겨 다시 연결할 때 쓴다).
+  // 로그인 유지: { client, secret, refresh, scope, updatedAt }. refresh 가 비어 있으면 끊긴 상태(보안 비밀만 남겨 다시 연결할 때 쓴다).
   const DRIVE_AUTH_KEY = "mymemo_drive_auth_v1";
   const DRIVE_AUTH_PENDING_KEY = "mymemo_drive_auth_pending_v1";
   const DRIVE_SECRET_RE = /^[\w-]{16,120}$/;
@@ -1049,9 +1050,9 @@ const APP_VERSION = "v40";
     return null;
   }
 
-  function saveDriveToken(token, expiresInSec, client) {
+  function saveDriveToken(token, expiresInSec, client, scope = "") {
     try {
-      localStorage.setItem(DRIVE_TOKEN_KEY, JSON.stringify({ token, client, expires: Date.now() + Number(expiresInSec || 3600) * 1000 }));
+      localStorage.setItem(DRIVE_TOKEN_KEY, JSON.stringify({ token, client, scope, expires: Date.now() + Number(expiresInSec || 3600) * 1000 }));
     } catch { /* 저장 못 하면 이번 실행 동안만 쓰지 못한다 */ }
   }
 
@@ -1067,7 +1068,8 @@ const APP_VERSION = "v40";
   // ===== 로그인 유지(갱신 토큰) =====
   // Google의 authorization code + PKCE 흐름(access_type=offline). 웹 클라이언트는 토큰 교환에 보안 비밀이 필요하다.
   // 보안 비밀과 갱신 토큰은 코드·저장소에 넣지 않고 사용자의 기기(localStorage)와,
-  // 동기화 코드로 암호화한 사용자 본인의 Drive 파일에만 둔다. 범위는 drive.appdata 하나뿐이다.
+  // 동기화 코드로 암호화한 사용자 본인의 Drive 파일에만 둔다. 범위는 drive.appdata(동기화·빠른 보내기)와
+  // drive.file(오래 보관: 앱이 만들었거나 사용자가 고른 파일·폴더만)이다.
   function readDriveAuth() {
     try {
       const auth = JSON.parse(localStorage.getItem(DRIVE_AUTH_KEY));
@@ -1118,8 +1120,11 @@ const APP_VERSION = "v40";
         const data = await googleTokenRequest({
           grant_type: "refresh_token", client_id: auth.client, client_secret: auth.secret, refresh_token: auth.refresh
         });
-        saveDriveToken(data.access_token, data.expires_in, auth.client);
-        return { token: data.access_token };
+        const scope = String(data.scope || auth.scope || "");
+        saveDriveToken(data.access_token, data.expires_in, auth.client, scope);
+        // v40에서 켠 설정에는 scope 가 없다. Google이 알려 준 실제 권한을 적어 둔다.
+        if (scope !== auth.scope && readDriveAuth()?.refresh === auth.refresh) saveDriveAuth({ ...auth, scope });
+        return { token: data.access_token, scope };
       } catch (error) {
         // 갱신 토큰·보안 비밀이 더는 유효하지 않을 때만 끊는다. 연결 끊김·서버 오류는 다음에 다시 시도한다.
         if (!["invalid_grant", "invalid_client", "unauthorized_client"].includes(error.code)) throw error;
@@ -1148,7 +1153,7 @@ const APP_VERSION = "v40";
       return;
     }
     window.location.assign("https://accounts.google.com/o/oauth2/v2/auth?" + new URLSearchParams({
-      client_id: client, redirect_uri: driveRedirectUri(), response_type: "code", scope: DRIVE_SYNC_SCOPE,
+      client_id: client, redirect_uri: driveRedirectUri(), response_type: "code", scope: `${DRIVE_SYNC_SCOPE} ${DRIVE_FILE_SCOPE}`,
       access_type: "offline", prompt: "consent", state: oauthState, code_challenge: challenge, code_challenge_method: "S256"
     }));
   }
@@ -1177,20 +1182,47 @@ const APP_VERSION = "v40";
         grant_type: "authorization_code", code: params.get("code"), client_id: pending.client, client_secret: pending.secret,
         redirect_uri: driveRedirectUri(), code_verifier: pending.verifier
       });
-      if (!String(data.scope || "").split(" ").includes(DRIVE_SYNC_SCOPE)) {
+      const scope = String(data.scope || "");
+      if (!hasScope(scope, DRIVE_SYNC_SCOPE)) {
         fail("Drive 앱 데이터 권한을 허용해 주세요.");
       } else if (!data.refresh_token) {
         fail("Google이 갱신 토큰을 주지 않았습니다. 다시 시도해 주세요.");
-      } else if (!saveDriveAuth({ client: pending.client, secret: pending.secret, refresh: data.refresh_token, updatedAt: Date.now() })) {
+      } else if (!saveDriveAuth({ client: pending.client, secret: pending.secret, refresh: data.refresh_token, scope, updatedAt: Date.now() })) {
         fail("이 브라우저에 저장할 수 없습니다.");
       } else {
-        saveDriveToken(data.access_token, data.expires_in, pending.client);
-        showToast("로그인 유지를 켰습니다. 이제 1시간마다 다시 로그인하지 않아도 됩니다.", { duration: 6000 });
+        saveDriveToken(data.access_token, data.expires_in, pending.client, scope);
+        showToast(hasScope(scope, DRIVE_FILE_SCOPE)
+          ? "로그인 유지를 켰습니다. 메모 동기화·빠른 보내기·오래 보관에 모두 적용됩니다."
+          : "로그인 유지를 켰습니다. 다만 Google 화면에서 파일 권한을 허용하지 않아 ‘오래 보관’은 빠졌습니다.", { duration: 8000 });
       }
     } catch (error) {
       fail(error.code === "invalid_client" ? "클라이언트 보안 비밀이 맞지 않습니다. 다시 확인해 주세요." : error.message);
     }
   }
+
+  function hasScope(scopes, scope) {
+    return String(scopes || "").split(" ").includes(scope);
+  }
+
+  // drive-upload.js(오래 보관)가 로그인 유지 연결을 함께 쓰도록 여는 통로. 보안 비밀·갱신 토큰은 넘기지 않는다.
+  window.myMemoDrive = {
+    // 이 클라이언트 ID로 로그인 유지가 켜져 있는지
+    kept: (client) => { const auth = readDriveAuth(); return Boolean(auth?.refresh && auth.client === client); },
+    // 업로드에 쓸 접근 토큰. 로그인 유지에 파일 권한이 없으면 null(다시 허용받아야 한다).
+    async token({ renew = false } = {}) {
+      const saved = renew ? null : loadDriveToken();
+      if (hasScope(saved?.scope, DRIVE_FILE_SCOPE)) return saved.token;
+      const auth = readDriveAuth();
+      if (!auth?.refresh || (auth.scope && !hasScope(auth.scope, DRIVE_FILE_SCOPE))) return null;
+      const fresh = await refreshDriveToken();
+      return hasScope(fresh?.scope, DRIVE_FILE_SCOPE) ? fresh.token : null;
+    },
+    // 저장해 둔 보안 비밀로 Google 화면을 다시 열어 파일 권한까지 받는다(페이지를 떠난다).
+    relogin() {
+      const auth = readDriveAuth();
+      if (auth) startOfflineLogin(auth.client, auth.secret);
+    }
+  };
 
   function applyIncomingDriveAuth(auth) {
     const updatedAt = Number(auth?.updatedAt) || 0;
@@ -1198,7 +1230,7 @@ const APP_VERSION = "v40";
         auth.client !== readDriveConfig().client || updatedAt > Date.now() + 86400000) return;
     // 이 기기에서 이미 끊긴 것으로 확인된 값(updatedAt 이 같음)은 다시 받지 않는다.
     if (updatedAt <= (readDriveAuth()?.updatedAt || 0)) return;
-    if (saveDriveAuth({ client: auth.client, secret: auth.secret, refresh: auth.refresh, updatedAt })) {
+    if (saveDriveAuth({ client: auth.client, secret: auth.secret, refresh: auth.refresh, scope: String(auth.scope || ""), updatedAt })) {
       showToast("다른 기기의 로그인 유지 설정을 받았습니다. 이 기기도 다시 로그인하지 않아도 됩니다.", { duration: 6000 });
     }
   }

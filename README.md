@@ -49,7 +49,7 @@
 3. 웹 애플리케이션 OAuth 클라이언트를 만들고 승인된 JavaScript 원본에 `https://wisestar311.github.io`를 등록합니다.
 4. 브라우저용 API 키를 생성해 Google Picker API와 웹사이트 `https://wisestar311.github.io/*`로 제한합니다.
 5. 앱의 **파일 동기화 → 오래 보관 → Google 앱 설정**에 공개 웹 클라이언트 ID와 브라우저용 Picker 키를 입력하고 **설정 저장**을 누릅니다. **Google 계정 연결**에 성공해도 자동으로 저장됩니다. 저장한 값은 앱을 열 때마다 입력란에 다시 채워집니다.
-6. 메모 동기화로 연결된 기기에는 저장한 ID와 키가 종단간 암호화로 전달되어, 다른 기기에서는 입력 없이 **Google 계정 연결**만 누르면 됩니다. 여러 기기에서 다르게 저장하면 가장 나중에 저장한 값을 씁니다. ‘오래 보관’의 Google 로그인은 기기마다 따로 합니다.
+6. 메모 동기화로 연결된 기기에는 저장한 ID와 키가 종단간 암호화로 전달되어, 다른 기기에서는 입력 없이 **Google 계정 연결**만 누르면 됩니다. 여러 기기에서 다르게 저장하면 가장 나중에 저장한 값을 씁니다. **로그인 유지**를 켜면 오래 보관을 펼칠 때 자동으로 연결됩니다(켜지 않으면 기기마다 따로 로그인합니다).
 
 - 웹 주소 (GitHub Pages): https://wisestar311.github.io/my-memo/
 - 빌드 도구·외부 라이브러리 없이 순수 HTML / CSS / JavaScript 로 동작합니다.
@@ -116,9 +116,11 @@ python3 -m http.server 8000
 ### 로그인 유지 (한 번만 설정)
 
 1. [Google Cloud → 대상](https://console.cloud.google.com/auth/audience)에서 **앱 게시**를 눌러 ‘프로덕션’으로 바꿉니다. ‘테스트’ 상태에서는 7일마다 끊깁니다.
-2. [Google Cloud → 클라이언트](https://console.cloud.google.com/auth/clients)에서 쓰고 있는 웹 클라이언트를 열고 **승인된 리디렉션 URI**에 `https://wisestar311.github.io/my-memo/`(끝의 `/` 포함)를 추가합니다.
+2. [Google Cloud → 클라이언트](https://console.cloud.google.com/auth/clients)에서 쓰고 있는 웹 클라이언트를 열고 **승인된 리디렉션 URI**에 `https://wisestar311.github.io/my-memo/`(끝의 `/` 포함)를 추가합니다. 위쪽 **승인된 JavaScript 원본**은 다른 칸으로, 경로 없이 `https://wisestar311.github.io`만 넣습니다. 여기에 긴 주소를 넣으면 ‘올바르지 않은 출처’ 오류가 납니다.
 3. 같은 화면의 **클라이언트 보안 비밀**을 복사해, 앱의 동기화 창 → **1시간마다 로그인하지 않으려면**에 붙여 넣고 **로그인 유지 켜기**를 누릅니다.
 4. 다른 기기는 한 번만 Google에 연결하면 설정을 받아 가며, 그 뒤로는 다시 로그인하지 않습니다.
+
+메모 동기화·빠른 보내기·오래 보관에 모두 적용됩니다. Google 화면에서 두 권한(앱 데이터, 앱에서 쓰는 파일)을 모두 허용하세요. 오래 보관은 계정마다 처음 한 번 ‘동기화 파일’ 폴더를 골라야 할 수 있습니다.
 
 보안 비밀과 갱신 토큰은 내 기기의 브라우저 저장소와 동기화 코드로 암호화한 내 Drive 파일에만 있습니다. 기기를 잃어버리면 [Google 계정 → 연결된 앱](https://myaccount.google.com/connections)에서 권한을 삭제하세요.
 

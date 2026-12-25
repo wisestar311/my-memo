@@ -13,6 +13,11 @@
   let session;
   let sdk;
   let busy = false;
+  let paused = false; // ‘Drive 연결 해제’를 누른 뒤에는 이 탭에서 자동으로 다시 연결하지 않는다.
+  const keeper = window.myMemoDrive; // 로그인 유지(app.js). session.kept 이면 토큰을 여기서 받는다.
+  const connectedText = "동기화 파일 폴더 연결됨 · 업로드할 파일을 선택하세요.";
+  const folderUrl = "https://www.googleapis.com/drive/v3/files/" + folder + "?supportsAllDrives=true&fields=id,trashed,capabilities(canAddChildren)";
+  const expired = () => !session || (!session.kept && Date.now() >= session.expires);
 
   // 저장된 Google 앱 설정을 입력란에 채운다. 동기화로 다른 기기의 설정을 받거나
   // 다른 탭에서 바뀌었을 때도 다시 읽는다(입력 중이거나 연결 중이면 건드리지 않는다).
@@ -78,13 +83,14 @@
     const cached = JSON.parse(sessionStorage.getItem(sessionKey));
     if (cached?.token && cached.expires > Date.now() && cached.client === client.value && cached.folder === folder) {
       session = cached;
-      status.textContent = "동기화 파일 폴더 연결됨 · 업로드할 파일을 선택하세요.";
+      status.textContent = connectedText;
     } else {
       clearSession();
     }
   } catch { clearSession(); }
   controls();
   get("drive-disconnect").onclick = () => {
+    paused = true;
     clearSession();
     controls();
     status.textContent = "이 탭의 Drive 연결을 해제했습니다.";
@@ -157,10 +163,19 @@
     });
   }
 
-  async function driveRequest(url, options = {}) {
+  async function driveRequest(url, options = {}, renew = false) {
+    if (session.kept) {
+      const token = await keeper.token({ renew });
+      if (!token) {
+        clearSession();
+        throw new Error("Google 연결이 끊겼습니다. 다시 연결하세요.");
+      }
+      session.token = token;
+    }
     const response = await fetch(url, { ...options, headers: {
       ...options.headers, Authorization: "Bearer " + session.token
     } });
+    if (response.status === 401 && session.kept && !renew) return driveRequest(url, options, true);
     if (response.status === 401) {
       clearSession();
       throw new Error("Google 연결이 만료되었습니다. 다시 연결하세요.");
@@ -173,9 +188,42 @@
     return response;
   }
 
+  async function checkFolder(response) {
+    const metadata = await response.json();
+    if (metadata.trashed || !metadata.capabilities?.canAddChildren) throw new Error("이 계정에는 폴더에 파일을 추가할 권한이 없습니다.");
+  }
+
+  // 로그인 유지가 켜져 있으면 ‘오래 보관’을 펼칠 때 누르지 않아도 연결한다.
+  async function autoConnect() {
+    if (busy || session || paused || !keeper?.kept(client.value.trim())) return;
+    busy = true;
+    controls();
+    status.textContent = "Google Drive에 연결하는 중…";
+    try {
+      if (!await keeper.token()) {
+        status.textContent = "‘Google 계정 연결’을 한 번 눌러 파일 권한을 허용하면, 오래 보관도 다시 로그인하지 않아도 됩니다.";
+        return;
+      }
+      session = { kept: true };
+      await checkFolder(await driveRequest(folderUrl));
+      status.textContent = connectedText;
+    } catch (error) {
+      clearSession();
+      status.textContent = [403, 404].includes(error.status)
+        ? "‘Google 계정 연결’을 누르고 ‘동기화 파일’ 폴더를 한 번 선택하세요."
+        : error.message;
+    } finally {
+      busy = false;
+      controls();
+    }
+  }
+
   // 로그인 팝업은 사용자 클릭에서 바로 열리도록 SDK를 미리 준비한다.
   get("long-term").addEventListener("toggle", () => {
-    if (get("long-term").open) prepare().catch(error => { status.textContent = error.message; });
+    if (!get("long-term").open) return;
+    const kept = keeper?.kept(client.value.trim());
+    prepare().catch(error => { if (!kept) status.textContent = error.message; });
+    autoConnect();
   });
   connect.onclick = async () => {
     const id = client.value.trim();
@@ -186,29 +234,41 @@
       return;
     }
     busy = true;
+    paused = false;
     clearSession();
     controls();
     try {
-      await prepare();
-      const credentials = await authorize(id);
-      session = { token: credentials.access_token, expires: Date.now() + Number(credentials.expires_in) * 1000 };
-      const url = "https://www.googleapis.com/drive/v3/files/" + folder + "?supportsAllDrives=true&fields=id,trashed,capabilities(canAddChildren)";
+      if (keeper?.kept(id)) {
+        if (!await keeper.token()) {
+          status.textContent = "Google 화면으로 이동합니다…";
+          keeper.relogin();
+          return;
+        }
+        session = { kept: true };
+      } else {
+        await prepare();
+        const credentials = await authorize(id);
+        session = { token: credentials.access_token, expires: Date.now() + Number(credentials.expires_in) * 1000 };
+      }
       let info;
       try {
-        info = await driveRequest(url);
+        info = await driveRequest(folderUrl);
       } catch (error) {
         if (!session || ![403, 404].includes(error.status)) throw error;
-        await chooseFolder(credentials, project);
-        info = await driveRequest(url);
+        await prepare();
+        await chooseFolder({ access_token: session.token }, project);
+        info = await driveRequest(folderUrl);
       }
-      const metadata = await info.json();
-      if (metadata.trashed || !metadata.capabilities?.canAddChildren) throw new Error("이 계정에는 폴더에 파일을 추가할 권한이 없습니다.");
-      try {
-        sessionStorage.setItem(sessionKey, JSON.stringify({ ...session, client: id, folder }));
-      } catch { /* 현재 창에서만 연결 유지 */ }
+      await checkFolder(info);
+      // 로그인 유지 중이면 토큰을 app.js 가 관리하므로 탭에 따로 저장하지 않는다.
+      if (!session.kept) {
+        try {
+          sessionStorage.setItem(sessionKey, JSON.stringify({ ...session, client: id, folder }));
+        } catch { /* 현재 창에서만 연결 유지 */ }
+      }
       saveConfig(id, key.value.trim());
       get("drive-setup").open = false;
-      status.textContent = "동기화 파일 폴더 연결됨 · 업로드할 파일을 선택하세요.";
+      status.textContent = connectedText;
     } catch (error) {
       clearSession();
       status.textContent = error.message;
@@ -218,7 +278,7 @@
     }
   };
   upload.onclick = () => {
-    if (!session || Date.now() >= session.expires) {
+    if (expired()) {
       clearSession();
       controls();
       status.textContent = "Google 연결이 만료되었습니다. 다시 연결하세요.";
@@ -250,7 +310,7 @@
   // 고르거나 끌어다 놓은 파일을 차례로 올린다. 실패한 파일에서 멈추고 앞의 파일은 그대로 둔다.
   async function uploadFiles(files) {
     if (!files.length || busy) return;
-    if (!session || Date.now() >= session.expires) {
+    if (expired()) {
       clearSession();
       controls();
       status.textContent = "먼저 Google 계정 연결을 누르세요. 연결 후 파일을 올릴 수 있습니다.";
