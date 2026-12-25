@@ -2003,6 +2003,9 @@ button {
 .quick-head p, .quick-locked { margin: 0; color: var(--text-muted); font-size: 0.875rem; }
 .quick-locked { margin-top: 12px; padding: 12px 14px; border-radius: var(--radius-md); background: var(--surface-soft); color: var(--text); }
 #quick-connect-btn { margin-top: 14px; }
+#drive-keep ol { margin: 0; padding-left: 1.25em; display: grid; gap: 8px; }
+#drive-keep .code-box { margin-top: 6px; }
+#drive-keep code { font-size: 0.8125rem; letter-spacing: 0; }
 .quick-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
 #quick-send [hidden] { display: none; }
 .quick-progress { display: flex; align-items: center; gap: 10px; margin-top: 12px; }

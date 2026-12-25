@@ -4,25 +4,26 @@
 >
 > 작업할 때마다: ① 열린 일 표의 상태를 고치고, ② 해결된 항목은 ‘해결된 일’로 옮기고, ③ 변경 이력 맨 위에 새 버전 섹션을 추가하고, ④ 앱 버전이 바뀌면 [버전 기록](../CHANGELOG.md)에도 사용자 관점으로 적는다.
 
-## 현재 상태 (v39, 2026-12-25 기준)
+## 현재 상태 (v40, 2026-12-25 기준)
 
 | 항목 | 내용 |
 |---|---|
 | 형태 | GitHub Pages에 그대로 올리는 정적 웹앱. 빌드 도구·npm·외부 CDN 없음. 경로는 모두 상대 경로 |
 | 주소 | https://wisestar311.github.io/my-memo/ |
 | 파일 | `index.html`(세 탭·위젯·모달) · `style.css`(테마 변수·포스트잇·반응형. 맨 끝 ‘v23 화면 디자인’ 절이 현재 화면 구성을 정한다) · `app.js`(즉시 실행 함수 하나에 저장→테마·설정→메모 CRUD→E2EE·Google Drive 동기화(v35)→스냅샷→렌더링·탭→체크리스트→위젯·PiP→이벤트→서비스 워커·버전 확인→`init`) · `drive-upload.js`(Google Drive 업로드) · `sw.js`(앱 셸 캐시) · `manifest.json` |
-| 버전 | `app.js`의 `APP_VERSION`과 `sw.js`의 `VERSION`을 항상 같이 올린다. 현재 둘 다 `v39` |
-| 브라우저 저장 키 | `mymemo_data_v1`(메모·체크리스트·휴지통), `mymemo_settings_v1`(기기별 설정), `mymemo_dirty_v1`(동기화 전송 대기열), `mymemo_body_height_v1:<메모ID>`(본문 높이, 동기화 제외), `mymemo_drive_token_v1`(메모 동기화·빠른 보내기용 Google 접근 토큰·만료 시각·클라이언트 ID, v35. 약 1시간 유효), `mymemo_pinned_widget`, `mymemo_sw_reload_at`(sessionStorage), `drive-public-client`·`drive-public-picker-key`·`drive-public-updated`(Google 앱 설정과 저장 시각, 기기 간 동기화됨). Drive 세션은 탭의 sessionStorage에 만료 시각과 함께 보관 |
+| 버전 | `app.js`의 `APP_VERSION`과 `sw.js`의 `VERSION`을 항상 같이 올린다. 현재 둘 다 `v40` |
+| 브라우저 저장 키 | `mymemo_data_v1`(메모·체크리스트·휴지통), `mymemo_settings_v1`(기기별 설정), `mymemo_dirty_v1`(동기화 전송 대기열), `mymemo_body_height_v1:<메모ID>`(본문 높이, 동기화 제외), `mymemo_drive_token_v1`(메모 동기화·빠른 보내기용 Google 접근 토큰·만료 시각·클라이언트 ID, v35. 약 1시간 유효), `mymemo_drive_auth_v1`(로그인 유지: 클라이언트 ID·보안 비밀·갱신 토큰·설정 시각, v40), `mymemo_drive_auth_pending_v1`(Google 로그인 왕복 중에만 있는 state·PKCE 값, 돌아오면 삭제), `mymemo_pinned_widget`, `mymemo_sw_reload_at`(sessionStorage), `drive-public-client`·`drive-public-picker-key`·`drive-public-updated`(Google 앱 설정과 저장 시각, 기기 간 동기화됨). Drive 세션은 탭의 sessionStorage에 만료 시각과 함께 보관 |
 | 외부 서비스 | ⓪ **메모 동기화(v35~): Google Drive `appDataFolder`**(범위 `drive.appdata`). 같은 Google 계정의 앱 전용 숨은 공간에 `mymemo-<주제>.json` 파일 하나(동기화 코드로 AES-256-GCM 암호화한 전체 메모 + Google 앱 설정). 앱이 보이는 동안 30초마다, 편집 3초 뒤 버전 확인→바뀌었으면 받아 병합→원격보다 새 메모가 있으면 전체 업로드 ① **빠른 보내기(v36~)도 같은 `appDataFolder`**: 조각 `mmf1_<주제>-<id>-<n>.bin`과 목록 `mmf1_<주제>-<id>.entry`(모두 암호화). Drive에는 자동 삭제가 없어, 목록을 읽을 때 24시간 10분(v37부터) 지난 `mmf1_` 파일을 앱이 지운다. ntfy.sh는 더 이상 쓰지 않는다(웹앱 보내기를 403으로 차단, 2026-12-22 확인) ② Google Identity(`accounts.google.com/gsi/client`)와 Drive API: 오래 보관 → Google Drive 업로드, `drive.file` 범위 (별도 API 저장소는 v23에서 삭제) |
 | 사용법 문서 | `README.md`(전체), `docs/USER_GUIDE.md`(요약) |
-| 배포 | v34까지 main 머지·Pages 배포 완료(PR #25~#36). v35는 PR #37. v36은 PR #38. v37은 PR #39. v38은 PR #40. v39는 브랜치 `claude/drive-403-reason` → main 머지 |
+| 배포 | v34까지 main 머지·Pages 배포 완료(PR #25~#36). v35는 PR #37. v36은 PR #38. v37은 PR #39. v38은 PR #40. v39는 PR #41. v40은 브랜치 `claude/drive-stay-signed-in` → main 머지 |
 
 ### 보안에 관한 판단
 
 - **Drive 접근 토큰을 sessionStorage에 두는 것**: 같은 페이지에서 실행되는 스크립트는 토큰을 읽을 수 있다(XSS 위험). 다음 이유로 받아들일 만하다고 판단했다. 앱은 외부 라이브러리를 쓰지 않고, 사용자 입력은 `textContent`로 넣는다. 토큰은 탭을 닫으면 사라지며 약 1시간 뒤 만료된다. 범위가 `drive.file`이라 앱이 만든 파일만 다룬다. **예외**: Google 로그인 스크립트(`gsi/client`)는 외부에서 불러오는 유일한 스크립트이므로, Google이 이 스크립트를 바꾸면 페이지 전체에 영향을 줄 수 있다. Drive 기능을 쓰는 한 피할 수 없다.
 - 메모 동기화 코드와 빠른 보내기 키는 브라우저 밖으로 나가지 않는다. Google Drive는 암호문만 본다.
-- v35 메모 동기화용 Google 접근 토큰은 **localStorage**에 둔다(앱을 다시 열어도 1시간 안에는 다시 로그인하지 않도록). 범위가 `drive.appdata`라 이 앱의 숨은 공간만 접근하고, 약 1시간 뒤 만료된다. 서버가 없어 갱신 토큰은 쓸 수 없으므로 만료 뒤에는 사용자가 ‘Google 계정으로 동기화 연결’을 다시 눌러야 한다.
-- v24부터 Google 앱 설정(OAuth 클라이언트 ID·Picker API 키)을 같은 암호화 채널로 다른 기기에 보낸다. 두 값은 웹 페이지에 원래 공개되는 식별자라 비밀번호급은 아니지만, 동기화 코드를 아는 사람은 받을 수 있다. 액세스 토큰은 보내지 않는다.
+- v35 메모 동기화용 Google 접근 토큰은 **localStorage**에 둔다(앱을 다시 열어도 1시간 안에는 다시 로그인하지 않도록). 범위가 `drive.appdata`라 이 앱의 숨은 공간만 접근하고, 약 1시간 뒤 만료된다. 로그인 유지(v40)를 켜지 않았으면 만료 뒤 사용자가 다시 연결해야 한다.
+- **v40 로그인 유지: 보안 비밀과 갱신 토큰을 localStorage에 둔다.** Google은 웹 클라이언트의 보안 비밀을 서버에 두도록 권하지만, 이 앱은 서버가 없고 사용자 혼자 쓰는 본인 소유 클라이언트라 편의를 위해 받아들였다(사용자가 직접 켜는 선택 기능). 갱신 토큰은 만료가 길어 유출 시 영향이 v35보다 크다. 줄이는 장치: 범위는 `drive.appdata` 하나, 메모·파일은 동기화 코드로 따로 암호화, 코드·저장소에는 넣지 않음, 다른 기기에는 동기화 코드로 암호화한 본인 Drive 파일로만 전달. 분실 시 Google 계정에서 앱 권한 삭제.
+- v24부터 Google 앱 설정(OAuth 클라이언트 ID·Picker API 키)을 같은 암호화 채널로 다른 기기에 보낸다. 두 값은 웹 페이지에 원래 공개되는 식별자라 비밀번호급은 아니지만, 동기화 코드를 아는 사람은 받을 수 있다. v40부터 로그인 유지 설정(보안 비밀·갱신 토큰)도 같은 암호화 파일에 넣는다. 접근 토큰은 보내지 않는다.
 
 ## 열린 일
 
@@ -34,7 +35,8 @@
 | 6 | 접힌 묶음이 있는 목록에서 끌어 옮기기, 위젯 체크리스트가 스크롤된 상태에서 끌 때 위치 오차 | v12 | 실기기 검증 | 미확인 |
 | 7 | 설치형 앱에서 상단 ‘📌 위젯으로’ 버튼이 다시 보이는지(v22에서 CSS 숨김 해제) | v22 | 실기기 검증 | 미확인 |
 | 8 | v38 배포 후 모든 기기를 v38로 새로고침. v37 이하는 10MB 넘는 파일이 목록에 보이지 않는다. v36은 파일 동기화 탭을 열 때 3시간 10분 지난 빠른 보내기 파일을 Drive에서 지우고, v35 이하는 빠른 보내기를 ntfy로 하므로 v36과 파일을 주고받지 못하고, v34 이하는 ntfy로만 동기화해 v35 기기와 메모를 주고받지 못한다 | v35 | 배포 | 대기 |
-| 22 | **사용자 보고(2026-12-25): 동기화 창에 ‘Google Drive 요청 실패 (HTTP 403)’.** 로그인은 됐고(401 아님) Drive가 거절. 이유는 미확인. 가장 흔한 후보는 Cloud 프로젝트에서 Drive API가 꺼진 경우. v39에서 Google이 보낸 이유를 화면에 표시하므로 그 문구로 판정 | v39 | 원인 확인 | 대기 |
+| 23 | 로그인 유지 실기기 확인: Google 콘솔 설정(프로덕션 게시·리디렉션 URI·보안 비밀) 뒤 켜기, iOS 설치형 앱에서 Google 화면을 거쳐 앱으로 돌아오는지, 1시간·7일 뒤에도 유지되는지, 다른 기기가 설정을 받는지. ‘오래 보관’(`drive-upload.js`)은 아직 따로 로그인 | v40 | 실기기 검증 | 미확인 |
+| 22 | **사용자 보고(2026-12-25): 동기화 창에 ‘Google Drive 요청 실패 (HTTP 403)’.** 로그인은 됐고(401 아님) Drive가 거절. v39 안내 뒤 사용자가 “됐어”라고 답함(해결). Drive API가 꺼져 있었던 것으로 보이나 어떤 문구였는지는 듣지 못함 | v39 | 원인 확인 | 해결 |
 | 20 | **v35 Google Drive 동기화 실기기 확인**: ① Google Cloud 콘솔에서 Drive API 사용 설정, OAuth 동의 화면에 `.../auth/drive.appdata` 범위 허용(테스트 모드면 사용자 계정이 테스트 사용자에 있어야 함), 승인된 JavaScript 원본 `https://wisestar311.github.io` ② 기기마다 웹 클라이언트 ID 저장 → 동기화 창 ‘Google 계정으로 동기화 연결’ ③ 두 기기 간 메모·삭제 전달 ④ 1시간 뒤 ‘Google 연결 필요’ 표시와 재연결 ⑤ iOS 설치형 앱에서 로그인 팝업이 열리는지 | v35 | 실기기 검증 | 미확인 |
 | 21 | 실제 Google 계정으로 빠른 보내기: 두 기기 간 업로드·다운로드, iOS Safari 파일 저장(특히 50~100MB의 메모리·저장), 24시간 뒤 정리 | v36 | 실기기 검증 | 미확인 |
 | 10 | 실제 Google 계정으로: 설정 저장 → 다른 기기에 자동 입력 → 연결, 끌어다 놓기로 여러 파일 업로드, 오래 보관을 펼칠 때 폴더 새 탭(설치형 앱·iOS에서 앱을 떠나는지) | v24 | 실기기 검증 | 미확인 |
@@ -69,6 +71,16 @@
 | 위젯 안내 모달을 본 화면에서 열 수 없음(`#widget-guide-btn`·`#back-to-widget-btn`을 CSS가 항상 숨김) | 2026-12-14 검토 | v22에서 수정 | 안내는 **화면 설정 → ⧉ 위젯·앱 설치 안내**로 이동(상단에 두면 375px 화면에서 상단 줄이 한 줄 늘어남). ‘위젯으로’ 버튼은 설치형 앱에서만 보이도록 기존 JS 규칙을 되살림 |
 
 ## 변경 이력 (최신순)
+
+### v40 · 로그인 유지 (2026-12-25)
+
+- 사용자 요청: 1시간마다 로그인하지 않게. 확인한 사실: `oauth2.googleapis.com/token`이 이 사이트 출처의 CORS 요청을 허용(실제 요청으로 확인). 공식 문서: 게시 상태가 ‘테스트’면 갱신 토큰은 7일, 6개월 미사용 시 만료.
+- `startOfflineLogin()`(authorization code + PKCE, `access_type=offline`, `prompt=consent`, 화면 이동 방식) → `finishOfflineLogin()`이 state 확인·코드 교환. `driveFetch`는 접근 토큰이 없거나 401이면 `refreshDriveToken()`으로 받아 한 번 재시도.
+- 끊는 조건은 `invalid_grant`·`invalid_client`·`unauthorized_client`뿐이다. 연결 끊김·5xx에서는 유지한다. 끊겨도 보안 비밀은 남겨 버튼 한 번으로 다시 연결.
+- 동기화 파일에 `driveAuth`를 추가. `updatedAt`이 더 새로운 쪽을 쓰고, 이 기기에서 끊긴 것으로 확인된 값은 다시 받지 않는다.
+- `sw.js`: `state`가 붙은 주소(일회용 코드 포함)는 캐시하지 않는다.
+- 설정하지 않으면 v39와 똑같이 팝업 로그인으로 동작한다.
+- 검증(모의 Google): 켜기, 잘못된 보안 비밀, 거부, 위조된 복귀 주소, 만료·401 자동 갱신, 다시 열기, 연결 끊김·500, 권한 취소와 재연결, 두 번째 기기 전달, 연결 해제.
 
 ### v39 · Drive 거절 이유 표시 (2026-12-25)
 

@@ -100,7 +100,7 @@
         </header>
         <p id="quick-locked" class="quick-locked">먼저 메모 동기화를 연결하세요</p>
         <div id="quick-login" hidden>
-          <p class="quick-locked">이 기기에서 Google 계정 연결이 필요합니다. 파일을 주고받을 모든 기기에서 같은 계정을 고르세요. 메모 동기화와 함께 연결되며 약 1시간 유지됩니다.</p>
+          <p class="quick-locked">이 기기에서 Google 계정 연결이 필요합니다. 파일을 주고받을 모든 기기에서 같은 계정을 고르세요. 메모 동기화와 함께 연결됩니다. 자주 끊기면 상단 동기화 표시를 눌러 로그인 유지를 켜세요.</p>
           <button id="quick-connect-btn" class="btn btn-primary" type="button">Google 계정으로 연결</button>
         </div>
         <div id="quick-body" hidden>
@@ -231,7 +231,7 @@
           </div>
 
           <div id="drive-sync-login" class="alert-box alert-warn hidden">
-            <p>이 기기에서 Google 계정 연결이 필요합니다. 연결은 약 1시간 유지되며, 끊기면 이 버튼을 다시 눌러 주세요.</p>
+            <p id="drive-sync-login-text"></p>
             <button id="drive-sync-connect-btn" class="btn btn-primary" type="button">Google 계정으로 동기화 연결</button>
           </div>
 
@@ -240,6 +240,24 @@
             <button id="share-invite-btn" class="btn btn-soft hidden" type="button">다른 앱으로 공유</button>
             <button id="sync-now-btn" class="btn btn-soft" type="button">지금 동기화</button>
           </div>
+
+          <details id="drive-keep" class="advanced-box">
+            <summary id="drive-keep-summary">1시간마다 로그인하지 않으려면 (한 번만 설정)</summary>
+            <div class="advanced-body">
+              <p class="help-text">기기 한 대에서만 설정하면 됩니다. 다른 기기는 한 번 연결할 때 설정을 암호화된 상태로 받아 갑니다.</p>
+              <ol class="help-text">
+                <li><a href="https://console.cloud.google.com/auth/audience" target="_blank" rel="noopener noreferrer">Google Cloud → 대상</a>에서 <strong>앱 게시</strong>를 눌러 ‘프로덕션’으로 바꿉니다. ‘테스트’로 두면 7일마다 끊깁니다.</li>
+                <li><a href="https://console.cloud.google.com/auth/clients" target="_blank" rel="noopener noreferrer">Google Cloud → 클라이언트</a>에서 쓰고 있는 웹 클라이언트를 열고, <strong>승인된 리디렉션 URI</strong>에 아래 주소를 추가해 저장합니다.
+                  <div class="code-box"><code id="drive-redirect-uri"></code><button id="copy-redirect-btn" class="btn btn-soft btn-sm" type="button">복사</button></div></li>
+                <li>같은 화면에서 <strong>클라이언트 보안 비밀</strong>을 복사해 아래에 붙여 넣습니다. 전체가 보이지 않으면 보안 비밀을 새로 추가하세요.</li>
+              </ol>
+              <div class="input-row">
+                <input id="drive-secret-input" type="password" autocomplete="off" spellcheck="false" placeholder="GOCSPX-…" aria-label="클라이언트 보안 비밀">
+                <button id="drive-keep-btn" class="btn btn-primary" type="button">로그인 유지 켜기</button>
+              </div>
+              <p class="help-text">보안 비밀은 내 기기와 암호화된 내 Drive 파일에만 저장됩니다. 다른 사람에게 보내지 마세요. 기기를 잃어버리면 <a href="https://myaccount.google.com/connections" target="_blank" rel="noopener noreferrer">Google 계정 → 연결된 앱</a>에서 이 앱의 권한을 삭제하세요.</p>
+            </div>
+          </details>
 
           <div class="sync-security-note">
             🔒 메모는 기기에서 <strong>AES-256-GCM</strong>으로 암호화한 뒤 내 Google Drive의 앱 전용 숨은 공간에만 저장합니다. 동기화 코드가 없으면 Google도 내용을 볼 수 없습니다. Google 앱 설정(웹 클라이언트 ID)은 ‘파일 동기화’ 탭 → 오래 보관에서 저장합니다.

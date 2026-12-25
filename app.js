@@ -1,7 +1,7 @@
 "use strict";
 
 // 앱 버전. 새 버전을 배포할 때 sw.js 의 VERSION(→ CACHE_NAME)과 같은 값으로 함께 올린다.
-const APP_VERSION = "v39";
+const APP_VERSION = "v40";
 
 (() => {
   // ===== Constants =====
@@ -995,9 +995,15 @@ const APP_VERSION = "v39";
   // - 내용: 동기화 코드로 만든 AES-256-GCM 키로 암호화한 { v, savedAt, notes, driveConfig }
   // - 맞추는 법: 원격 version 이 바뀌었으면 받아서 메모 단위로 병합(updatedAt 이 큰 쪽) →
   //   원격에 없거나 원격보다 새 메모가 있으면 전체를 다시 올린다. 동시에 올려 한쪽이 덮여도 다음 차례에 다시 합쳐진다.
-  // - Google 접근 토큰은 약 1시간 유효하다. 만료되면 사용자가 ‘Google 다시 연결’을 눌러야 한다(서버가 없어 자동 갱신 불가).
+  // - Google 접근 토큰은 약 1시간 유효하다. ‘로그인 유지’를 설정하면(아래) 갱신 토큰으로 자동으로 새로 받고,
+  //   설정하지 않았으면 만료될 때마다 사용자가 다시 연결해야 한다.
   const DRIVE_SYNC_SCOPE = "https://www.googleapis.com/auth/drive.appdata";
   const DRIVE_TOKEN_KEY = "mymemo_drive_token_v1";
+  // 로그인 유지: { client, secret, refresh, updatedAt }. refresh 가 비어 있으면 끊긴 상태(보안 비밀만 남겨 다시 연결할 때 쓴다).
+  const DRIVE_AUTH_KEY = "mymemo_drive_auth_v1";
+  const DRIVE_AUTH_PENDING_KEY = "mymemo_drive_auth_pending_v1";
+  const DRIVE_SECRET_RE = /^[\w-]{16,120}$/;
+  const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
   const DRIVE_SYNC_INTERVAL_MS = 30 * 1000;
   const DRIVE_API = "https://www.googleapis.com/drive/v3/files";
   const DRIVE_UPLOAD_API = "https://www.googleapis.com/upload/drive/v3/files";
@@ -1053,8 +1059,148 @@ const APP_VERSION = "v39";
     try { localStorage.removeItem(DRIVE_TOKEN_KEY); } catch { /* 무시 */ }
   }
 
+  // 연결할 수 있는 상태인지. 접근 토큰이 없어도 로그인 유지 중이면 driveFetch 가 새로 받는다.
   function hasDriveToken() {
-    return Boolean(loadDriveToken());
+    return Boolean(loadDriveToken() || readDriveAuth()?.refresh);
+  }
+
+  // ===== 로그인 유지(갱신 토큰) =====
+  // Google의 authorization code + PKCE 흐름(access_type=offline). 웹 클라이언트는 토큰 교환에 보안 비밀이 필요하다.
+  // 보안 비밀과 갱신 토큰은 코드·저장소에 넣지 않고 사용자의 기기(localStorage)와,
+  // 동기화 코드로 암호화한 사용자 본인의 Drive 파일에만 둔다. 범위는 drive.appdata 하나뿐이다.
+  function readDriveAuth() {
+    try {
+      const auth = JSON.parse(localStorage.getItem(DRIVE_AUTH_KEY));
+      if (auth?.secret && auth.client === readDriveConfig().client) return auth;
+    } catch { /* 설정 없음 */ }
+    return null;
+  }
+
+  function saveDriveAuth(auth) {
+    try {
+      localStorage.setItem(DRIVE_AUTH_KEY, JSON.stringify(auth));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function driveRedirectUri() {
+    return new URL("./", window.location.href).href;
+  }
+
+  function loginError(message) {
+    const error = new Error(message);
+    error.login = true;
+    return error;
+  }
+
+  async function googleTokenRequest(params) {
+    const res = await fetch(GOOGLE_TOKEN_URL, {
+      method: "POST", cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer", body: new URLSearchParams(params)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.access_token) return data;
+    const error = new Error(`Google 로그인 갱신 실패 (HTTP ${res.status}${data.error ? `: ${data.error}` : ""})`);
+    error.status = res.status;
+    error.code = data.error || "";
+    throw error;
+  }
+
+  let driveRefreshing = null;
+
+  // 갱신 토큰으로 새 접근 토큰을 받는다. 동시에 여러 요청이 와도 한 번만 받는다. 로그인 유지가 없으면 null.
+  function refreshDriveToken() {
+    const auth = readDriveAuth();
+    if (!auth?.refresh) return Promise.resolve(null);
+    driveRefreshing ||= (async () => {
+      try {
+        const data = await googleTokenRequest({
+          grant_type: "refresh_token", client_id: auth.client, client_secret: auth.secret, refresh_token: auth.refresh
+        });
+        saveDriveToken(data.access_token, data.expires_in, auth.client);
+        return { token: data.access_token };
+      } catch (error) {
+        // 갱신 토큰·보안 비밀이 더는 유효하지 않을 때만 끊는다. 연결 끊김·서버 오류는 다음에 다시 시도한다.
+        if (!["invalid_grant", "invalid_client", "unauthorized_client"].includes(error.code)) throw error;
+        // 그사이 다른 탭이 새로 연결했으면 그 값을 지우지 않는다.
+        if (readDriveAuth()?.refresh === auth.refresh) saveDriveAuth({ ...auth, refresh: "" });
+        throw loginError(error.code === "invalid_grant"
+          ? "Google이 로그인 유지를 끝냈습니다. 다시 연결해 주세요. 7일마다 반복되면 Google Cloud에서 앱을 ‘프로덕션’으로 게시해야 합니다."
+          : "클라이언트 보안 비밀이 더는 유효하지 않습니다. 로그인 유지 설정에 새 보안 비밀을 넣어 주세요.");
+      } finally {
+        driveRefreshing = null;
+      }
+    })();
+    return driveRefreshing;
+  }
+
+  // Google 로그인 화면으로 이동한다. 돌아오면 finishOfflineLogin 이 이어서 처리한다.
+  async function startOfflineLogin(client, secret) {
+    const random = () => bytesToBase64Url(crypto.getRandomValues(new Uint8Array(32)));
+    const verifier = random();
+    const oauthState = `mm_${random()}`;
+    const challenge = bytesToBase64Url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
+    try {
+      localStorage.setItem(DRIVE_AUTH_PENDING_KEY, JSON.stringify({ client, secret, state: oauthState, verifier, at: Date.now() }));
+    } catch {
+      showToast("이 브라우저에 설정을 저장할 수 없어 로그인 유지를 켤 수 없습니다.");
+      return;
+    }
+    window.location.assign("https://accounts.google.com/o/oauth2/v2/auth?" + new URLSearchParams({
+      client_id: client, redirect_uri: driveRedirectUri(), response_type: "code", scope: DRIVE_SYNC_SCOPE,
+      access_type: "offline", prompt: "consent", state: oauthState, code_challenge: challenge, code_challenge_method: "S256"
+    }));
+  }
+
+  async function finishOfflineLogin() {
+    const params = new URLSearchParams(window.location.search);
+    if (!(params.get("state") || "").startsWith("mm_")) return;
+    // 일회용 코드가 주소창·방문 기록에 남지 않게 바로 지운다.
+    history.replaceState(null, "", window.location.pathname);
+    let pending = null;
+    try {
+      pending = JSON.parse(localStorage.getItem(DRIVE_AUTH_PENDING_KEY));
+      localStorage.removeItem(DRIVE_AUTH_PENDING_KEY);
+    } catch { /* 아래에서 처리 */ }
+    const fail = (text) => showToast(`로그인 유지를 켜지 못했습니다. ${text}`, { duration: 12000 });
+    if (!pending || pending.state !== params.get("state") || Date.now() - pending.at > 15 * 60 * 1000) {
+      fail("로그인을 시작한 창과 다르거나 시간이 지났습니다. 다시 시도해 주세요.");
+      return;
+    }
+    if (!params.get("code")) {
+      fail(params.get("error") === "access_denied" ? "Google 권한을 허용해야 합니다." : `Google 응답: ${params.get("error") || "코드 없음"}`);
+      return;
+    }
+    try {
+      const data = await googleTokenRequest({
+        grant_type: "authorization_code", code: params.get("code"), client_id: pending.client, client_secret: pending.secret,
+        redirect_uri: driveRedirectUri(), code_verifier: pending.verifier
+      });
+      if (!String(data.scope || "").split(" ").includes(DRIVE_SYNC_SCOPE)) {
+        fail("Drive 앱 데이터 권한을 허용해 주세요.");
+      } else if (!data.refresh_token) {
+        fail("Google이 갱신 토큰을 주지 않았습니다. 다시 시도해 주세요.");
+      } else if (!saveDriveAuth({ client: pending.client, secret: pending.secret, refresh: data.refresh_token, updatedAt: Date.now() })) {
+        fail("이 브라우저에 저장할 수 없습니다.");
+      } else {
+        saveDriveToken(data.access_token, data.expires_in, pending.client);
+        showToast("로그인 유지를 켰습니다. 이제 1시간마다 다시 로그인하지 않아도 됩니다.", { duration: 6000 });
+      }
+    } catch (error) {
+      fail(error.code === "invalid_client" ? "클라이언트 보안 비밀이 맞지 않습니다. 다시 확인해 주세요." : error.message);
+    }
+  }
+
+  function applyIncomingDriveAuth(auth) {
+    const updatedAt = Number(auth?.updatedAt) || 0;
+    if (typeof auth?.refresh !== "string" || !auth.refresh || !DRIVE_SECRET_RE.test(auth.secret) ||
+        auth.client !== readDriveConfig().client || updatedAt > Date.now() + 86400000) return;
+    // 이 기기에서 이미 끊긴 것으로 확인된 값(updatedAt 이 같음)은 다시 받지 않는다.
+    if (updatedAt <= (readDriveAuth()?.updatedAt || 0)) return;
+    if (saveDriveAuth({ client: auth.client, secret: auth.secret, refresh: auth.refresh, updatedAt })) {
+      showToast("다른 기기의 로그인 유지 설정을 받았습니다. 이 기기도 다시 로그인하지 않아도 됩니다.", { duration: 6000 });
+    }
   }
 
   // 로그인 창은 사용자가 누른 순간 바로 열려야 하므로(Safari 팝업 차단) Google 로그인 모듈을 미리 받아 둔다.
@@ -1081,6 +1227,11 @@ const APP_VERSION = "v39";
     const { client } = readDriveConfig();
     if (!DRIVE_CLIENT_RE.test(client)) {
       showToast("먼저 ‘파일 동기화’ 탭 → 오래 보관 → Google 앱 설정에서 웹 클라이언트 ID를 저장하세요.", { duration: 8000 });
+      return;
+    }
+    const auth = readDriveAuth();
+    if (auth) {
+      startOfflineLogin(client, auth.secret);
       return;
     }
     if (!window.google?.accounts?.oauth2) {
@@ -1139,19 +1290,14 @@ const APP_VERSION = "v39";
     return error;
   }
 
-  async function driveFetch(url, options = {}) {
-    const saved = loadDriveToken();
-    if (!saved) {
-      const error = new Error("Google 연결이 필요합니다.");
-      error.login = true;
-      throw error;
-    }
+  async function driveFetch(url, options = {}, retried = false) {
+    const saved = loadDriveToken() || await refreshDriveToken();
+    if (!saved) throw loginError("Google 연결이 필요합니다.");
     const res = await fetch(url, { ...options, headers: { ...options.headers, Authorization: `Bearer ${saved.token}` } });
     if (res.status === 401) {
       clearDriveToken();
-      const error = new Error("Google 연결이 만료되었습니다.");
-      error.login = true;
-      throw error;
+      if (!retried && readDriveAuth()?.refresh) return driveFetch(url, options, true);
+      throw loginError("Google 연결이 만료되었습니다.");
     }
     if (!res.ok) {
       const error = await driveError(res);
@@ -1188,6 +1334,7 @@ const APP_VERSION = "v39";
       return false;
     }
     if (!hasDriveToken()) {
+      if (ui.syncStatus !== "login") lastSyncError = ""; // 끊긴 이유는 남기고, 예전의 다른 오류만 지운다.
       setSyncStatus("login");
       return false;
     }
@@ -1212,6 +1359,8 @@ const APP_VERSION = "v39";
           const list = Array.isArray(payload.notes) ? payload.notes : [];
           mergeNotesList(list);
           if (payload.driveConfig) applyIncomingDriveConfig(payload.driveConfig);
+          driveFile.remoteAuth = payload.driveAuth || null;
+          applyIncomingDriveAuth(payload.driveAuth);
           driveFile.version = meta.version;
           driveFile.remote = notesToRemoteMap(list);
           driveFile.remoteConfigAt = Number(payload.driveConfig?.updatedAt) || 0;
@@ -1221,7 +1370,12 @@ const APP_VERSION = "v39";
       const localNotes = Object.values(state.notes);
       const config = readDriveConfig();
       const configValid = DRIVE_CLIENT_RE.test(config.client) && DRIVE_KEY_RE.test(config.key);
-      const needUpload = !driveFile.id ||
+      // 로그인 유지 설정: 더 새로운 쪽을 남긴다. 이 기기에서 끊긴 것으로 확인된 값은 빼고 올린다.
+      const auth = readDriveAuth();
+      const authNewer = (auth?.updatedAt || 0) > (driveFile.remoteAuth?.updatedAt || 0);
+      const authToStore = auth?.refresh && authNewer ? auth
+        : driveFile.remoteAuth && (auth?.refresh || !auth || driveFile.remoteAuth.updatedAt > auth.updatedAt) ? driveFile.remoteAuth : null;
+      const needUpload = !driveFile.id || (auth?.refresh && authNewer) ||
         localNotes.some((n) => (driveFile.remote[n.id] ?? -1) < (n.updatedAt || 0)) ||
         (configValid && config.updatedAt > (driveFile.remoteConfigAt || 0));
 
@@ -1229,6 +1383,7 @@ const APP_VERSION = "v39";
         const snapshot = JSON.parse(JSON.stringify(localNotes));
         const payload = { v: 1, savedAt: Date.now(), from: state.deviceId, notes: snapshot };
         if (configValid) payload.driveConfig = config;
+        if (authToStore) payload.driveAuth = authToStore;
         const cipher = await encryptPayload(syncCreds.aesKey, JSON.stringify(payload));
         const saved = driveFile.id
           ? await (await driveFetch(`${DRIVE_UPLOAD_API}/${driveFile.id}?uploadType=media&fields=id,version`, {
@@ -1239,6 +1394,7 @@ const APP_VERSION = "v39";
         driveFile.version = saved.version;
         driveFile.remote = notesToRemoteMap(snapshot);
         driveFile.remoteConfigAt = configValid ? config.updatedAt : 0;
+        driveFile.remoteAuth = authToStore;
         for (const original of snapshot) {
           if (JSON.stringify(state.notes[original.id]) === JSON.stringify(original)) clearNoteDirty(original.id);
         }
@@ -3622,6 +3778,11 @@ const APP_VERSION = "v39";
       };
       badgeEl.textContent = statusMap[ui.syncStatus] || "동기화 설정됨";
       document.getElementById("drive-sync-login")?.classList.toggle("hidden", ui.syncStatus !== "login");
+      const kept = Boolean(readDriveAuth()?.refresh);
+      document.getElementById("drive-keep-summary").textContent = kept ? "로그인 유지: 켜짐 ✓" : "1시간마다 로그인하지 않으려면 (한 번만 설정)";
+      document.getElementById("drive-redirect-uri").textContent = driveRedirectUri();
+      document.getElementById("drive-sync-login-text").textContent = lastSyncError && ui.syncStatus === "login" ? lastSyncError
+        : "이 기기에서 Google 계정 연결이 필요합니다. 다른 기기에서 로그인 유지를 켰다면 한 번만 연결하면 됩니다.";
       // 다시 시도하는 동안(syncing)에는 그대로 두어 깜빡이지 않게 한다.
       if (ui.syncStatus !== "syncing") {
         document.getElementById("drive-sync-error").classList.toggle("hidden", ui.syncStatus !== "error" || !lastSyncError);
@@ -3897,12 +4058,34 @@ const APP_VERSION = "v39";
 
     document.getElementById("drive-sync-connect-btn").addEventListener("click", () => connectDriveSync());
 
+    document.getElementById("copy-redirect-btn").addEventListener("click", async () => {
+      await copyText(driveRedirectUri());
+      showToast("주소를 복사했습니다.");
+    });
+
+    document.getElementById("drive-keep-btn").addEventListener("click", () => {
+      const input = document.getElementById("drive-secret-input");
+      const secret = input.value.trim();
+      const { client } = readDriveConfig();
+      if (!DRIVE_CLIENT_RE.test(client)) {
+        connectDriveSync(); // 웹 클라이언트 ID부터 저장하라고 안내한다.
+      } else if (!DRIVE_SECRET_RE.test(secret)) {
+        showToast("클라이언트 보안 비밀을 확인하세요. 보통 GOCSPX- 로 시작합니다.");
+        input.focus();
+      } else {
+        input.value = "";
+        startOfflineLogin(client, secret);
+      }
+    });
+
     document.getElementById("disconnect-sync-btn").addEventListener("click", () => {
       settings.syncKey = "";
       saveSettings("syncKey");
       dirtyNoteIds.clear();
       saveDirtyIds();
       stopDriveTimer();
+      clearDriveToken();
+      try { localStorage.removeItem(DRIVE_AUTH_KEY); } catch { /* 무시 */ }
       syncCreds = null;
       broadcastSettingsChange();
       setSyncStatus("local");
@@ -4232,6 +4415,7 @@ const APP_VERSION = "v39";
     registerServiceWorker();
     initVersionCheck();
 
+    await finishOfflineLogin();
     await processIncomingUrlHash();
     if (settings.syncKey && !syncCreds) {
       await refreshSyncConnection();
